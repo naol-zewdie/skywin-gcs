@@ -3,7 +3,8 @@ export * from "./format";
 export * from "./sound";
 export { Hud } from "./components/Hud";
 export { MapView } from "./components/MapView";
-export { AlertBanner, AlertList, LevelIcon } from "./components/Alerts";
+export { AlertBanner, AlertDrawer, LevelIcon } from "./components/Alerts";
+export { Icon, AircraftMark, type IconName } from "./components/Icon";
 export { ConfirmDialog, type PendingConfirm } from "./components/ConfirmDialog";
 
 export type { AircraftState } from "./schema/AircraftState";

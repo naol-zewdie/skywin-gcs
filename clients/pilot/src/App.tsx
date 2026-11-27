@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertBanner,
-  AlertList,
+  AlertDrawer,
+  Icon,
   ConfirmDialog,
   Hud,
   MapView,
@@ -163,38 +164,34 @@ export function App() {
       />
       {coreStale && (
         <div className="banner banner-1 core-lost" role="alert">
+          <Icon name="triangle" size={22} />
           <div className="banner-text">
-            <div className="banner-title">
-              {core.conn === "open" ? "No updates from the core service" : "Connection to the core service lost"}
-            </div>
-            <div className="banner-action">
-              Values below are frozen and may be wrong. The aircraft keeps flying under PX4. Reconnecting automatically; QGroundControl is the backup.
-            </div>
+            <p className="banner-title">{core.conn === "open" ? "No updates from the core service" : "Connection to the core service lost"}</p>
+            <p className="banner-action">
+              Values on screen are frozen. The aircraft keeps flying under PX4. Reconnecting automatically; use QGroundControl if this lasts.
+            </p>
           </div>
         </div>
       )}
       <AlertBanner alerts={core.alerts} onAck={ack} canAck={canAck} />
-      {core.notices.length > 0 && (
-        <div className="notices">
-          {core.notices.map((n) => (
-            <div key={n.id} className={`notice lvl-row-${n.level}`} role="status">
-              <span>{n.text}</span>
-              <button className="btn small" onClick={() => core.dismissNotice(n.id)}>
-                Dismiss
-              </button>
-            </div>
-          ))}
+      {core.notices.map((n) => (
+        <div key={n.id} className="notice" role="status">
+          <Icon name="bell" size={18} />
+          <p>{n.text}</p>
+          <button className="btn small" onClick={() => core.dismissNotice(n.id)}>
+            Dismiss
+          </button>
         </div>
-      )}
-      <main className="main">
-        <div className="left">
-          <div className="panel map-panel">
+      ))}
+      <main className="workspace">
+        <div className="stage">
+          <div className="stage-map">
             <MapView a={a} theme={theme} />
           </div>
-          <AlertList alerts={core.alerts} log={core.log} onAck={ack} canAck={canAck} />
+          <AlertDrawer alerts={core.alerts} log={core.log} onAck={ack} canAck={canAck} />
         </div>
-        <aside className="right">
-          <div className="panel hud-panel">
+        <aside className="rail" aria-label="Aircraft">
+          <div className="rail-hud">
             <Hud a={a} />
           </div>
           {a ? (
@@ -203,7 +200,10 @@ export function App() {
               <Telemetry a={a} links={snapshot?.links ?? []} />
             </>
           ) : (
-            <section className="panel panel-body dim">No aircraft yet. Telemetry appears as soon as a PX4 heartbeat arrives on a configured link.</section>
+            <section className="rail-section rail-empty">
+              <h3>No aircraft yet</h3>
+              <p>Telemetry appears as soon as an autopilot heartbeat arrives on {(snapshot?.links ?? []).map((l) => l.name).join(" or ") || "a configured link"}.</p>
+            </section>
           )}
         </aside>
       </main>

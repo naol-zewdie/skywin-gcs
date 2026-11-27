@@ -1,15 +1,25 @@
-// Flight controls. Disabled controls always say why; dangerous ones sit behind a fold.
+// Flight controls. One large next action that follows the flight, the rest one tap away,
+// emergency actions folded. Disabled controls always say why.
 
 import { useState } from "react";
 import type { AircraftState, AuthorityAction, FlightCommand, FlightMode, SessionInfo } from "@skywin/shared";
-import { modeLabel, SELECTABLE_MODES } from "@skywin/shared";
-import { airborne, controlState, outcomeOk } from "./commands";
+import { Icon, modeLabel, SELECTABLE_MODES, type IconName } from "@skywin/shared";
+import { airborne, controlState, nextAction, outcomeOk } from "./commands";
 
 export interface LastResult {
   title: string;
   ok: boolean;
   text: string;
   at: number;
+}
+
+function Action({ icon, label, onClick, disabled, title }: { icon: IconName; label: string; onClick: () => void; disabled: boolean; title?: string }) {
+  return (
+    <button className="action" onClick={onClick} disabled={disabled} title={title}>
+      <Icon name={icon} size={20} />
+      <span>{label}</span>
+    </button>
+  );
 }
 
 export function Controls({
@@ -35,30 +45,40 @@ export function Controls({
   const flyer = session.roles.includes("pilot") || session.roles.includes("commander");
   const commander = session.roles.includes("commander");
   const held = !!a.authority;
+  const next = nextAction(a, alt);
 
   return (
-    <section className="panel controls">
-      <header className="panel-head">Command authority</header>
-      <div className="panel-body auth-row">
-        <div className="auth-status">
+    <>
+      <section className="rail-section authority" aria-label="Command authority">
+        <Icon name={st.holdsAuthority ? "lock" : "unlock"} size={20} className={st.holdsAuthority ? "t-ok" : "dim"} />
+        <div className="authority-text">
           {st.holdsAuthority ? (
-            <span className="t-ok">✓ This station flies {a.name}</span>
+            <>
+              <strong>You fly {a.name}</strong>
+              <span>Other stations can watch but not command.</span>
+            </>
           ) : held ? (
-            <span>
-              Held by <b>{a.authority!.username}</b> at <span className="mono">{a.authority!.station}</span>
-            </span>
+            <>
+              <strong>
+                {a.authority!.username} flies {a.name}
+              </strong>
+              <span>From station {a.authority!.station}</span>
+            </>
           ) : (
-            <span className="dim">Nobody holds authority</span>
+            <>
+              <strong>Nobody flies {a.name}</strong>
+              <span>{flyer ? "Take command to control it." : "You can watch this flight."}</span>
+            </>
           )}
         </div>
         {flyer && !held && (
           <button className="btn primary" disabled={busy} onClick={() => onAuthority({ kind: "claim" })}>
-            Take authority
+            Take command
           </button>
         )}
         {st.holdsAuthority && (
-          <button className="btn" disabled={busy || inAir} title={inAir ? "Release only on the ground, disarmed" : undefined} onClick={() => onAuthority({ kind: "release" })}>
-            Release
+          <button className="btn" disabled={busy || inAir} title={inAir ? "Hand back command only on the ground, disarmed" : undefined} onClick={() => onAuthority({ kind: "release" })}>
+            Hand back
           </button>
         )}
         {commander && held && !st.holdsAuthority && (
@@ -66,74 +86,91 @@ export function Controls({
             Take over
           </button>
         )}
-      </div>
+      </section>
 
-      <header className="panel-head">Flight</header>
-      <div className="panel-body">
-        {st.reason && <p className="ctl-reason">{st.reason}</p>}
-        <div className="ctl-grid">
-          {a.armed ? (
-            <button className="btn" disabled={off || inAir} title={inAir ? "Airborne: land first" : undefined} onClick={() => onCommand({ kind: "disarm" })}>
+      <section className="rail-section flight" aria-label="Flight controls">
+        {/* "Take command first" is already said in the authority row above. */}
+        {st.reason && !(flyer && !held && a.connected) && <p className="ctl-reason">{st.reason}</p>}
+
+        {next && (
+          <div className="next">
+            <button className="next-btn" disabled={off} onClick={() => onCommand(next.command)}>
+              {next.label}
+            </button>
+            <p className="next-hint">{next.hint}</p>
+          </div>
+        )}
+
+        {!inAir && a.armed && (
+          <label className="alt-stepper">
+            <span>Take-off altitude</span>
+            <span className="stepper">
+              <button type="button" onClick={() => setAlt((v) => Math.max(2, v - 5))} aria-label="Lower by 5 m" disabled={off}>
+                −
+              </button>
+              <input type="number" min={2} max={500} value={alt} onChange={(e) => setAlt(Number(e.target.value))} className="num" aria-label="Take-off altitude in metres" />
+              <span className="unit">m</span>
+              <button type="button" onClick={() => setAlt((v) => Math.min(500, v + 5))} aria-label="Raise by 5 m" disabled={off}>
+                +
+              </button>
+            </span>
+          </label>
+        )}
+
+        <div className="actions">
+          <Action icon="pause" label="Hold" onClick={() => onCommand({ kind: "hold" })} disabled={off} />
+          <Action icon="route" label="Mission" onClick={() => onCommand({ kind: "start_mission" })} disabled={off} />
+          <Action icon="return" label="Return" onClick={() => onCommand({ kind: "return_to_launch" })} disabled={off} />
+          <Action icon="landing" label="Land" onClick={() => onCommand({ kind: "land" })} disabled={off} />
+        </div>
+
+        <div className="mode-row">
+          <label className="select">
+            <span className="sr-only">Flight mode</span>
+            <select value={mode} onChange={(e) => setMode(e.target.value as FlightMode)} disabled={off}>
+              {SELECTABLE_MODES.map((m) => (
+                <option key={m} value={m}>
+                  {modeLabel(m)}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron" size={16} />
+          </label>
+          <button className="btn" disabled={off} onClick={() => onCommand({ kind: "set_mode", mode })}>
+            Switch mode
+          </button>
+          {a.armed && !inAir && (
+            <button className="btn" disabled={off} onClick={() => onCommand({ kind: "disarm" })}>
               Disarm
             </button>
-          ) : (
-            <button className="btn" disabled={off} onClick={() => onCommand({ kind: "arm" })}>
-              Arm
-            </button>
           )}
-          <div className="takeoff">
-            <button className="btn" disabled={off || !a.armed || inAir} title={!a.armed ? "Arm first" : undefined} onClick={() => onCommand({ kind: "takeoff", altitude_m: alt })}>
-              Take off
-            </button>
-            <label className="alt-input">
-              <input type="number" min={2} max={500} step={1} value={alt} onChange={(e) => setAlt(Number(e.target.value))} aria-label="Take-off altitude" className="mono" />
-              <span>m</span>
-            </label>
-          </div>
-          <button className="btn" disabled={off} onClick={() => onCommand({ kind: "hold" })}>
-            Hold
-          </button>
-          <button className="btn" disabled={off} onClick={() => onCommand({ kind: "start_mission" })}>
-            Mission
-          </button>
-          <button className="btn" disabled={off} onClick={() => onCommand({ kind: "return_to_launch" })}>
-            Return
-          </button>
-          <button className="btn" disabled={off} onClick={() => onCommand({ kind: "land" })}>
-            Land
-          </button>
         </div>
-        <div className="mode-row">
-          <select value={mode} onChange={(e) => setMode(e.target.value as FlightMode)} disabled={off} aria-label="Flight mode">
-            {SELECTABLE_MODES.map((m) => (
-              <option key={m} value={m}>
-                {modeLabel(m)}
-              </option>
-            ))}
-          </select>
-          <button className="btn" disabled={off} onClick={() => onCommand({ kind: "set_mode", mode })}>
-            Set mode
-          </button>
-        </div>
+
         {last && (
-          <p className={`last ${last.ok ? "t-ok" : "t-crit"}`} role="status">
-            {last.ok ? "✓" : "✕"} <b>{last.title}</b> — {last.text}
+          <p className={`result ${last.ok ? "ok" : "fail"}`} role="status">
+            <Icon name={last.ok ? "check" : "x"} size={16} />
+            <span>
+              <strong>{last.title}</strong> {last.text}
+            </span>
           </p>
         )}
-        <details className="danger-zone">
-          <summary>Emergency</summary>
-          <p className="dim">Tier 3: hold to confirm, reason recorded, commanders notified.</p>
-          <div className="ctl-grid two">
+
+        <details className="emergency">
+          <summary>
+            <Icon name="triangle" size={16} /> Emergency
+          </summary>
+          <p>You hold the button to confirm, give a reason, and commanders are told.</p>
+          <div className="emergency-actions">
             <button className="btn danger" disabled={off} onClick={() => onCommand({ kind: "force_disarm" })}>
               Force disarm
             </button>
             <button className="btn danger" disabled={off} onClick={() => onCommand({ kind: "flight_termination" })}>
-              Flight termination
+              Terminate flight
             </button>
           </div>
         </details>
-      </div>
-    </section>
+      </section>
+    </>
   );
 }
 

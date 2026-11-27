@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { AircraftState } from "../schema/AircraftState";
+import { Icon } from "./Icon";
 
 const RINGS_M = [100, 250, 500, 1000];
 
@@ -45,7 +46,7 @@ function style(): StyleSpecification {
       // Hidden by default: tiles are only requested once the layer is visible.
       { id: "osm", type: "raster", source: "osm", layout: { visibility: "none" }, paint: { "raster-opacity": 0.9 } },
       { id: "rings", type: "line", source: "rings", paint: { "line-color": css("--map-grid"), "line-width": 1, "line-dasharray": [3, 3] } },
-      { id: "track", type: "line", source: "track", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": css("--map-track"), "line-width": 2.5, "line-opacity": 0.9 } },
+      { id: "track", type: "line", source: "track", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": css("--route"), "line-width": 2.5, "line-opacity": 0.9 } },
     ],
   };
 }
@@ -86,7 +87,7 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
       attributionControl: { compact: true },
       dragRotate: false,
     });
-    m.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
+    m.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.on("load", () => setReady(true));
     m.on("dragstart", () => setFollow(false));
@@ -102,7 +103,7 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
     requestAnimationFrame(() => {
       m.setPaintProperty("bg", "background-color", css("--map-bg"));
       m.setPaintProperty("rings", "line-color", css("--map-grid"));
-      m.setPaintProperty("track", "line-color", css("--map-track"));
+      m.setPaintProperty("track", "line-color", css("--route"));
       m.setLayoutProperty("osm", "visibility", online ? "visible" : "none");
     });
   }, [theme, online, ready]);
@@ -144,16 +145,24 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
   return (
     <div className="map-wrap">
       <div ref={box} className="map" />
-      <div className="map-tools">
-        <button className={`chip ${follow ? "on" : ""}`} onClick={() => setFollow((f) => !f)} aria-pressed={follow}>
-          Follow
+      <div className="map-tools" role="group" aria-label="Map options">
+        <button className={`map-tool ${follow ? "on" : ""}`} onClick={() => setFollow((f) => !f)} aria-pressed={follow}>
+          <Icon name="crosshair" size={16} /> Follow aircraft
         </button>
-        <button className={`chip ${online ? "on" : ""}`} onClick={() => setOnline((o) => !o)} aria-pressed={online} title="Loads OpenStreetMap tiles over the internet">
-          Online map
+        <button
+          className={`map-tool ${online ? "on" : ""}`}
+          onClick={() => setOnline((o) => !o)}
+          aria-pressed={online}
+          title="Loads OpenStreetMap tiles over the internet"
+        >
+          <Icon name="layers" size={16} /> Online map
         </button>
       </div>
       {a?.position.stale && (
-        <div className="map-stale">Position {a.position.age_ms == null ? "not received" : `${(a.position.age_ms / 1000).toFixed(1)} s old`}</div>
+        <div className="map-stale" role="status">
+          <Icon name="alert" size={16} />
+          {a.position.age_ms == null ? "No position received" : `Position is ${(a.position.age_ms / 1000).toFixed(1)} s old`}
+        </div>
       )}
     </div>
   );

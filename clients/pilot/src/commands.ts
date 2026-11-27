@@ -86,3 +86,26 @@ export function outcomeText(o: CommandOutcome): string {
 export function outcomeOk(o: CommandOutcome): boolean {
   return o === "accepted";
 }
+
+export interface NextAction {
+  command: FlightCommand;
+  label: string;
+  hint: string;
+}
+
+/**
+ * The one action the operator most likely needs now, shown as the large button.
+ * On the ground: arm, then take off. In the air: the safe default is to come home;
+ * once returning, landing where it is.
+ */
+export function nextAction(a: AircraftState | null, takeoffAlt: number): NextAction | null {
+  if (!a || a.armed === null) return null;
+  if (!airborne(a)) {
+    return a.armed
+      ? { command: { kind: "takeoff", altitude_m: takeoffAlt }, label: `Take off to ${takeoffAlt.toFixed(0)} m`, hint: "Climbs above home, then holds." }
+      : { command: { kind: "arm" }, label: "Arm", hint: "Starts the motors. Check the area is clear." };
+  }
+  if (a.mode === "return") return { command: { kind: "land" }, label: "Land here", hint: "Stops the return and lands where it is." };
+  if (a.mode === "land") return { command: { kind: "hold" }, label: "Hold position", hint: "Stops the descent and holds." };
+  return { command: { kind: "return_to_launch" }, label: "Return home", hint: "Flies home at the return altitude and lands." };
+}

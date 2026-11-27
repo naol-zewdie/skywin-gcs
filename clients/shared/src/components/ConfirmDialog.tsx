@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ConfirmRequest } from "../schema/ConfirmRequest";
+import { Icon } from "./Icon";
 
 export interface PendingConfirm {
   title: string;
@@ -69,23 +70,27 @@ export function ConfirmDialog({
   return (
     <div className="modal-backdrop" role="presentation">
       <div className={`modal ${tier3 ? "tier3" : ""}`} role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-        <div className="modal-tier">{tier3 ? "Dangerous action — tier 3" : "Confirm — tier 2"}</div>
-        <h2 id="confirm-title">{pending.title}</h2>
+        <div className="modal-head">
+          <h2 id="confirm-title">{pending.title}</h2>
+          <span className={`tag ${tier3 ? "tag-crit" : ""}`}>Tier {c.tier}</span>
+        </div>
         <p className="modal-effect">{c.effect}</p>
         {c.warning && (
           <p className="modal-warning" role="alert">
-            <strong>Consequence:</strong> {c.warning}
+            <Icon name="triangle" size={18} />
+            <span>{c.warning}</span>
           </p>
         )}
         {c.reason_required && (
           <label className="field">
-            <span>Reason (recorded in the audit log; commanders are notified)</span>
+            <span>Reason</span>
+            <small>Saved in the audit log and sent to commanders.</small>
             <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} autoFocus />
           </label>
         )}
         {error && <p className="modal-error">{error}</p>}
         <div className="modal-actions">
-          <span className="modal-expiry mono">{expired ? "expired" : `${Math.ceil(left / 1000)} s`}</span>
+          <span className="modal-expiry num">{expired ? "Expired. Send the command again." : `Expires in ${Math.ceil(left / 1000)} s`}</span>
           <button className="btn" onClick={onCancel} disabled={busy}>
             Cancel
           </button>
@@ -100,11 +105,11 @@ export function ConfirmDialog({
               onKeyUp={stopHold}
               style={{ ["--hold" as string]: `${hold * 100}%` }}
             >
-              <span>{busy ? "Sending…" : `Hold ${(c.hold_ms / 1000).toFixed(0)} s to confirm`}</span>
+              <span>{busy ? "Sending…" : !reasonOk ? "Enter a reason first" : `Hold ${(c.hold_ms / 1000).toFixed(0)} s: ${pending.title}`}</span>
             </button>
           ) : (
             <button className="btn primary" onClick={() => onConfirm(null)} disabled={busy || expired} autoFocus>
-              {busy ? "Sending…" : "Confirm"}
+              {busy ? "Sending…" : pending.title}
             </button>
           )}
         </div>

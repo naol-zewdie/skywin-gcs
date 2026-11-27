@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AircraftState, SessionInfo } from "@skywin/shared";
-import { airborne, commandTitle, controlState, outcomeText } from "./commands";
+import { airborne, commandTitle, controlState, nextAction, outcomeText } from "./commands";
 
 const session = (roles: SessionInfo["roles"], station = "pilot-1", username = "p1"): SessionInfo => ({
   token: "t",
@@ -65,5 +65,15 @@ describe("text", () => {
     expect(commandTitle({ kind: "takeoff", altitude_m: 20 })).toBe("Take off to 20 m");
     expect(commandTitle({ kind: "set_mode", mode: "return" })).toBe("Switch to Return");
     expect(outcomeText("no_authority")).toBe("No command authority");
+  });
+});
+
+describe("nextAction", () => {
+  it("follows the flight from ground to landing", () => {
+    expect(nextAction(aircraft({ armed: false }), 20)?.label).toBe("Arm");
+    expect(nextAction(aircraft({ armed: true }), 25)?.command).toEqual({ kind: "takeoff", altitude_m: 25 });
+    expect(nextAction(aircraft({ armed: true, landed: "in_air", mode: "mission" }), 20)?.label).toBe("Return home");
+    expect(nextAction(aircraft({ armed: true, landed: "in_air", mode: "return" }), 20)?.label).toBe("Land here");
+    expect(nextAction(aircraft({ armed: null }), 20)).toBeNull();
   });
 });

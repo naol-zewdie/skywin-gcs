@@ -1,157 +1,190 @@
 /*
  * Skywin GCS design tokens (UI-04). Every client uses only these variables.
- *   day       indoor / normal light
- *   night     dark field operations: warm, dim, red-shifted, no bright white
- *   sunlight  outdoor: maximum contrast, thicker lines, larger text, no thin grey
- * Status never depends on colour alone: components pair colour with shape and text.
- * Fonts are system fonts so the station works with no internet (NF-05).
+ *
+ * Colour follows avionics convention, and the chrome itself stays monochrome:
+ *   route     magenta   the active route / track flown
+ *   selected  cyan      values the operator set (take-off altitude, chosen mode)
+ *   ok        green     engaged / healthy
+ *   warn      amber     caution and warning
+ *   crit      red       critical
+ * Status never depends on colour alone: components pair it with an icon and words.
+ *
+ * Themes: day (indoor), night (dark field, dim, no bright surfaces), sunlight (outdoor,
+ * maximum contrast, heavier strokes, larger text). Fonts are bundled, so the station
+ * works with no internet (NF-05).
  */
+
+@import "@fontsource/barlow/400.css";
+@import "@fontsource/barlow/500.css";
+@import "@fontsource/barlow/600.css";
+@import "@fontsource/barlow-semi-condensed/500.css";
+@import "@fontsource/barlow-semi-condensed/600.css";
 
 :root,
 :root[data-theme="day"] {
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Consolas, monospace;
+  --font-ui: "Barlow", system-ui, "Segoe UI", sans-serif;
+  --font-display: "Barlow Semi Condensed", "Barlow", system-ui, sans-serif;
+  /* Kept for code/raw text only (PX4 messages), never for labels. */
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 
-  --fs-xs: 11px;
-  --fs-sm: 12px;
-  --fs-md: 13px;
-  --fs-lg: 15px;
+  /* Type scale (ratio ~1.2, 14px base). */
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
   --fs-xl: 20px;
-  --fs-xxl: 28px;
+  --fs-readout: 24px;
+  --fs-xxl: 30px;
   --fw-regular: 400;
-  --fw-medium: 520;
-  --fw-bold: 650;
+  --fw-medium: 500;
+  --fw-bold: 600;
 
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
   --sp-4: 16px;
   --sp-5: 24px;
-  --radius: 6px;
-  --radius-sm: 4px;
+  --sp-6: 32px;
+  --radius-lg: 12px; /* overlays: dialogs, floating map tools */
+  --radius: 8px;     /* buttons, inputs */
+  --radius-sm: 4px;  /* tags, chips */
   --line: 1px;
-  --target: 36px; /* desktop; tablets get 44px below */
+  --target: 40px;
+  --rail: 380px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
 
-  --bg: #f3f4f6;
+  --bg: #edf0f3;
   --surface: #ffffff;
-  --surface-2: #f8f9fa;
-  --border: #dadde2;
-  --border-strong: #b9bec6;
-  --text: #0e1116;
-  --text-2: #4c5562;
-  --text-3: #79828e;
-  --accent: #0b63ce;
-  --accent-text: #ffffff;
-  --focus: #0b63ce;
+  --surface-2: #f5f7f9;
+  --surface-3: #e6eaee;
+  --border: #dde2e7;
+  --border-strong: #c3cad2;
+  --text: #17202a;
+  --text-2: #4d5967;
+  --text-3: #6b7683;
+  --ink: #17202a;
+  --ink-text: #ffffff;
+  --focus: #0b7a8f;
 
-  --crit: #c3161c;
-  --crit-bg: #fdeaea;
+  --route: #b4228f;
+  --selected: #0b7a8f;
+  --ok: #1c7f45;
+  --ok-bg: #e5f3ea;
+  --warn: #a35a00;
+  --warn-bg: #fdf1df;
+  --caution: #7a6400;
+  --caution-bg: #faf4d8;
+  --crit: #c41d24;
+  --crit-bg: #fcebeb;
   --crit-text: #ffffff;
-  --warn: #a85400;
-  --warn-bg: #fff2df;
-  --caution: #7d6400;
-  --caution-bg: #fbf5d9;
-  --ok: #17803a;
-  --ok-bg: #e6f4ea;
-  --stale: #9aa1ab;
+  --stale: #a3abb4;
 
-  --sky: #6aa7e0;
-  --ground: #8a6a45;
+  --sky: #5d9bd6;
+  --ground: #7d6447;
   --hud-line: #ffffff;
-  --map-bg: #e9ebee;
-  --map-grid: #d2d6dc;
-  --map-track: #0b63ce;
-  --map-aircraft: #0e1116;
+  --hud-bug: #2fd3e8;
+  --map-bg: #e3e7eb;
+  --map-grid: #b9c1c9;
+  --map-aircraft: #17202a;
 
-  --shadow: 0 1px 2px rgba(15, 20, 30, 0.06), 0 4px 16px rgba(15, 20, 30, 0.06);
+  --overlay-shadow: 0 1px 2px rgba(23, 32, 42, 0.08), 0 8px 24px rgba(23, 32, 42, 0.12);
   color-scheme: light;
 }
 
 :root[data-theme="night"] {
-  --bg: #0b0908;
-  --surface: #14100e;
-  --surface-2: #1a1512;
-  --border: #2c2420;
-  --border-strong: #42362f;
-  --text: #d6c4b6;
-  --text-2: #9c8a7d;
-  --text-3: #6f6157;
-  --accent: #c8563c;
-  --accent-text: #120c0a;
-  --focus: #c8563c;
+  --bg: #0c0e10;
+  --surface: #14171a;
+  --surface-2: #1a1e22;
+  --surface-3: #22272c;
+  --border: #262c32;
+  --border-strong: #353d45;
+  --text: #c9cfd5;
+  --text-2: #8d969f;
+  --text-3: #6c757e;
+  /* No bright surfaces at night: primary controls are a raised dark slate. */
+  --ink: #34404a;
+  --ink-text: #e1e6ea;
+  --focus: #4fb3c4;
 
-  --crit: #ff5a45;
-  --crit-bg: #3a1410;
-  --crit-text: #160806;
-  --warn: #df8f3c;
-  --warn-bg: #2c1c0e;
-  --caution: #b89a4a;
-  --caution-bg: #241d0e;
-  --ok: #7fa772;
-  --ok-bg: #16200f;
-  --stale: #5a4f48;
+  --route: #c45aa8;
+  --selected: #4fb3c4;
+  --ok: #5fa874;
+  --ok-bg: #142219;
+  --warn: #d49440;
+  --warn-bg: #2a1f10;
+  --caution: #b9a24e;
+  --caution-bg: #231f10;
+  --crit: #e5534b;
+  --crit-bg: #2e1312;
+  --crit-text: #120606;
+  --stale: #4f575f;
 
-  --sky: #2a2a40;
-  --ground: #3a2618;
-  --hud-line: #e0a080;
-  --map-bg: #0f0c0b;
-  --map-grid: #2a221e;
-  --map-track: #c8563c;
-  --map-aircraft: #e8b090;
+  --sky: #24344a;
+  --ground: #3a2d20;
+  --hud-line: #c9cfd5;
+  --hud-bug: #4fb3c4;
+  --map-bg: #101316;
+  --map-grid: #2b3238;
+  --map-aircraft: #c9cfd5;
 
-  --shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+  --overlay-shadow: 0 0 0 1px #2a3036, 0 12px 32px rgba(0, 0, 0, 0.5);
   color-scheme: dark;
 }
 
 :root[data-theme="sunlight"] {
-  --fs-xs: 13px;
-  --fs-sm: 14px;
-  --fs-md: 15px;
-  --fs-lg: 17px;
+  --fs-xs: 14px;
+  --fs-sm: 15px;
+  --fs-md: 16px;
+  --fs-lg: 18px;
   --fs-xl: 23px;
-  --fs-xxl: 32px;
+  --fs-readout: 28px;
+  --fs-xxl: 34px;
   --fw-regular: 500;
-  --fw-medium: 650;
-  --fw-bold: 800;
+  --fw-medium: 600;
+  --fw-bold: 600;
   --line: 2px;
+  --target: 46px;
 
   --bg: #ffffff;
   --surface: #ffffff;
   --surface-2: #f2f2f2;
+  --surface-3: #e4e4e4;
   --border: #000000;
   --border-strong: #000000;
   --text: #000000;
-  --text-2: #111111;
-  --text-3: #222222;
-  --accent: #003c9e;
-  --accent-text: #ffffff;
+  --text-2: #000000;
+  --text-3: #262626;
+  --ink: #000000;
+  --ink-text: #ffffff;
   --focus: #000000;
 
-  --crit: #a80000;
-  --crit-bg: #ffd9d9;
-  --crit-text: #ffffff;
+  --route: #9c0077;
+  --selected: #005f70;
+  --ok: #00581f;
+  --ok-bg: #d4f0dc;
   --warn: #7a3d00;
-  --warn-bg: #ffe2b8;
-  --caution: #5c4a00;
-  --caution-bg: #fff0a8;
-  --ok: #005c1f;
-  --ok-bg: #d0f0d8;
+  --warn-bg: #ffe0b3;
+  --caution: #574600;
+  --caution-bg: #fff0a6;
+  --crit: #a80000;
+  --crit-bg: #ffd6d6;
+  --crit-text: #ffffff;
   --stale: #6b6b6b;
 
-  --sky: #3d8be0;
+  --sky: #2f7fd6;
   --ground: #6b4a22;
   --hud-line: #ffffff;
+  --hud-bug: #3ff0ff;
   --map-bg: #ffffff;
-  --map-grid: #8c8c8c;
-  --map-track: #003c9e;
+  --map-grid: #7a7a7a;
   --map-aircraft: #000000;
 
-  --shadow: none;
+  --overlay-shadow: 0 0 0 2px #000000;
   color-scheme: light;
 }
 
 @media (pointer: coarse) {
-  :root { --target: 44px; }
+  :root { --target: 46px; }
 }
 
 * { box-sizing: border-box; }
@@ -164,13 +197,22 @@ body {
   font-family: var(--font-ui);
   font-size: var(--fs-md);
   font-weight: var(--fw-regular);
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
-  font-feature-settings: "tnum" 1;
+  font-variant-numeric: tabular-nums;
 }
 
 button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
 
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); }
 .stale { color: var(--stale) !important; }
+.dim { color: var(--text-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

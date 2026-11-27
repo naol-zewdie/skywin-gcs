@@ -41,7 +41,7 @@ export function Hud({ a }: { a: AircraftState | null }) {
               <g key={p} stroke="var(--hud-line)" strokeWidth="1" opacity="0.85">
                 <line x1={CX - half} y1={y} x2={CX + half} y2={y} />
                 {p % 10 === 0 && (
-                  <text x={CX + half + 6} y={y + 3.5} fill="var(--hud-line)" stroke="none" fontSize="9" className="mono">
+                  <text x={CX + half + 6} y={y + 3.5} fill="var(--hud-line)" stroke="none" fontSize="9" className="hud-num">
                     {Math.abs(p)}
                   </text>
                 )}
@@ -85,7 +85,7 @@ export function Hud({ a }: { a: AircraftState | null }) {
             <rect x="0" y="0" width={W} height={H} fill="url(#hud-hatch)" />
             <rect x={CX - 92} y={CY - 14} width="184" height="24" rx="4" fill="rgba(0,0,0,0.75)" />
             <text x={CX} y={CY + 2.5} textAnchor="middle" fill="#fff" fontSize="11" fontWeight="600">
-              {a?.attitude.age_ms == null ? "NO ATTITUDE DATA" : `ATTITUDE ${age(a.attitude.age_ms)} OLD`}
+              {a?.attitude.age_ms == null ? "No attitude data" : `Attitude ${age(a.attitude.age_ms)} old`}
             </text>
           </g>
         )}
@@ -93,24 +93,24 @@ export function Hud({ a }: { a: AircraftState | null }) {
         {/* Heading */}
         <g>
           <rect x={CX - 26} y="6" width="52" height="20" rx="3" fill="rgba(0,0,0,0.55)" />
-          <text x={CX} y="20" textAnchor="middle" fill={posStale ? "#aaa" : "#fff"} fontSize="12" className="mono">
+          <text x={CX} y="20" textAnchor="middle" fill={posStale ? "#aaa" : "#fff"} fontSize="12" className="hud-num">
             {fmtHeading(a?.heading_deg ?? a?.yaw_deg)}
           </text>
         </g>
 
         {/* Speed (left) and altitude (right) */}
-        <g className="mono" fontSize="12">
+        <g className="hud-num" fontSize="12">
           <rect x="6" y={CY - 15} width="70" height="30" rx="3" fill="rgba(0,0,0,0.55)" />
-          <text x="12" y={CY - 3} fill="#bbb" fontSize="8">GS m/s</text>
+          <text x="12" y={CY - 3} fill="#bbb" fontSize="8">Speed m/s</text>
           <text x="12" y={CY + 10} fill={hudStale ? "#999" : "#fff"} fontSize="13">{num(a?.groundspeed_ms, 1)}</text>
 
           <rect x={W - 82} y={CY - 15} width="76" height="30" rx="3" fill="rgba(0,0,0,0.55)" />
-          <text x={W - 76} y={CY - 3} fill="#bbb" fontSize="8">ALT m (home)</text>
+          <text x={W - 76} y={CY - 3} fill="#bbb" fontSize="8">Altitude m</text>
           <text x={W - 76} y={CY + 10} fill={posStale ? "#999" : "#fff"} fontSize="13">{num(a?.alt_rel_m, 1)}</text>
 
           <rect x={W - 82} y={CY + 20} width="76" height="18" rx="3" fill="rgba(0,0,0,0.45)" />
           <text x={W - 76} y={CY + 33} fill={hudStale ? "#999" : "#fff"} fontSize="11">
-            {climb === null ? "VS —" : `VS ${climb >= 0 ? "▲" : "▼"} ${Math.abs(climb).toFixed(1)}`}
+            {climb === null ? "Climb —" : `Climb ${climb >= 0 ? "+" : "−"}${Math.abs(climb).toFixed(1)}`}
           </text>
         </g>
       </g>
