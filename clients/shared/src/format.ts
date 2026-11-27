@@ -1,0 +1,92 @@
+// Formatting rules shared by every station. Unknown stays unknown ("—"), stale values keep
+// their last value but are greyed with their age (safety principle 3).
+
+import type { Freshness } from "./schema/Freshness";
+import type { FlightMode } from "./schema/FlightMode";
+import type { Alert } from "./schema/Alert";
+
+export const DASH = "—";
+
+export function num(v: number | null | undefined, digits = 0, unit = ""): string {
+  if (v === null || v === undefined || Number.isNaN(v)) return DASH;
+  const s = v.toFixed(digits);
+  return unit ? `${s} ${unit}` : s;
+}
+
+/** "0.4 s", "12 s", "3 min", or "never". */
+export function age(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined) return "never";
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
+  if (ms < 120_000) return `${Math.round(ms / 1000)} s`;
+  return `${Math.round(ms / 60_000)} min`;
+}
+
+export function isStale(f: Freshness | null | undefined): boolean {
+  return !f || f.stale;
+}
+
+export function staleTitle(f: Freshness | null | undefined, what: string): string | undefined {
+  if (!f) return `${what}: not received`;
+  if (!f.stale) return undefined;
+  return f.age_ms === null ? `${what}: never received` : `${what}: last update ${age(f.age_ms)} ago`;
+}
+
+export function distance(m: number | null | undefined): string {
+  if (m === null || m === undefined) return DASH;
+  return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(0)} m`;
+}
+
+export function heading(deg: number | null | undefined): string {
+  if (deg === null || deg === undefined) return DASH;
+  const d = ((deg % 360) + 360) % 360;
+  return `${d.toFixed(0).padStart(3, "0")}°`;
+}
+
+const MODE_LABELS: Record<FlightMode, string> = {
+  manual: "Manual",
+  stabilized: "Stabilized",
+  acro: "Acro",
+  altitude: "Altitude",
+  position: "Position",
+  offboard: "Offboard",
+  ready: "Ready",
+  takeoff: "Takeoff",
+  hold: "Hold",
+  mission: "Mission",
+  return: "Return",
+  land: "Land",
+  termination: "Termination",
+  unknown: "Unknown",
+};
+
+export function modeLabel(m: FlightMode | null | undefined): string {
+  return m ? MODE_LABELS[m] : DASH;
+}
+
+/** Modes a pilot may select directly (others are reached through commands). */
+export const SELECTABLE_MODES: FlightMode[] = ["position", "altitude", "hold", "mission", "return", "land"];
+
+export function utcClock(ms: number): string {
+  const d = new Date(ms);
+  return `${d.toISOString().slice(11, 19)}Z`;
+}
+
+export const LEVEL_NAME: Record<number, string> = { 1: "Critical", 2: "Warning", 3: "Caution", 4: "Info" };
+
+/** Banner choice (UI-01): a higher level always displaces lower ones from view. */
+export function bannerAlerts(alerts: Alert[]): { top: Alert | null; more: number } {
+  const banner = alerts.filter((a) => a.level <= 2 && (a.active || !a.acknowledged));
+  if (banner.length === 0) return { top: null, more: 0 };
+  const best = Math.min(...banner.map((a) => a.level));
+  const same = banner
+    .filter((a) => a.level === best)
+    .sort((a, b) => Number(a.acknowledged) - Number(b.acknowledged) || b.last_utc_ms - a.last_utc_ms);
+  return { top: same[0], more: banner.length - 1 };
+}
+
+/** Which tone should play: repeating for unacknowledged critical, once for a new warning. */
+export function toneFor(alerts: Alert[], heard: Set<number>): "critical" | "warning" | null {
+  if (alerts.some((a) => a.level === 1 && !a.acknowledged)) return "critical";
+  if (alerts.some((a) => a.level === 2 && !a.acknowledged && !heard.has(a.id * 1000 + a.count))) return "warning";
+  return null;
+}

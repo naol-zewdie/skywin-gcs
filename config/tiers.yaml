@@ -1,0 +1,27 @@
+# Confirmation tiers per command (UI-03), enforced by the core service.
+#   1 harmless    single click
+#   2 significant click, then confirm in a dialog that states the effect
+#   3 dangerous   hold for tier3_hold_ms with the consequence in red; reason recorded;
+#                 commanders notified. The core refuses to load this file if a dangerous
+#                 command (force_disarm, flight_termination, take_over) is set below 3.
+# Reviewed by the operations team; changes are recorded in git.
+
+confirm_timeout_ms: 20000
+tier3_hold_ms: 2000
+
+commands:
+  arm: 2
+  disarm: 2
+  takeoff: 2
+  land: 2
+  return_to_launch: 2
+  hold: 2
+  start_mission: 2
+  set_mode: 2
+  force_disarm: 3
+  flight_termination: 3
+
+authority:
+  claim: 1
+  release: 1
+  take_over: 3

@@ -1,0 +1,14 @@
+[package]
+name = "skywin-px4sim"
+description = "Lightweight simulated PX4 multicopter speaking MAVLink over UDP, for tests and demos without SITL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "px4sim"
+path = "src/main.rs"
+
+[dependencies]
+skywin-proto.workspace = true
+tokio.workspace = true

@@ -1,0 +1,11 @@
+{
+  "name": "skywin-clients",
+  "private": true,
+  "workspaces": ["shared", "pilot"],
+  "scripts": {
+    "dev": "npm run dev -w pilot",
+    "build": "npm run build -w pilot",
+    "test": "npm run test -w shared && npm run test -w pilot",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w pilot"
+  }
+}

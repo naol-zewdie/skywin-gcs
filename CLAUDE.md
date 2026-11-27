@@ -1,0 +1,39 @@
+# Skywin GCS — conventions
+
+## Safety rules (never break)
+- Only `core/` talks MAVLink. Clients never send MAVLink and never bypass `core/commands`.
+- Every command goes through the checks in `CommandService`: permission, authority, state rules,
+  confirmation tier, ACK, audit. New commands get an entry in `config/tiers.yaml`.
+  `force_disarm`, `flight_termination` and `take_over` stay at tier 3. The loader refuses to
+  lower them.
+- The core never commands on its own. A reconnect, a resumed session or a lapsed authority
+  never sends anything to the aircraft.
+- Unknown is `None` / `null` / "—", never 0. Stale values keep their last value but are marked
+  stale, with their age.
+- In-flight safety rules assume airborne when the landed state is unknown.
+- Audit entries are append-only and hash-chained. Never rewrite `data/audit.jsonl`.
+
+## Frames and units
+- Positions are WGS84 degrees. Altitudes are metres: `alt_amsl_m` above mean sea level,
+  `alt_rel_m` above home.
+- Velocities are NED in m/s. Angles in the API are degrees; MAVLink uses radians.
+- PX4 takeoff `param7` is AMSL.
+- Times are UTC milliseconds (`utc_ms`). The aircraft's `time_boot_ms` is recorded alongside.
+
+## Code layout
+- One crate per core module, as in plan section 12. The client API schema lives in
+  `core/proto/src/api.rs`. The TypeScript types are generated: run `cargo test -p skywin-proto`.
+  Never edit `clients/shared/src/schema/` by hand.
+- Clients use only tokens from `clients/shared/src/tokens.css`.
+- Status never relies on colour alone: pair it with a shape and text.
+
+## Build (Windows)
+- Toolchain: `stable-x86_64-pc-windows-gnu` plus WinLibs MinGW. Dot-source `scripts/env.ps1`,
+  or source `scripts/env.sh`, first.
+- A running `skywin-core.exe` locks the binary, so stop the demo before `cargo test -p skywin-core`.
+
+## Review rules
+- Any change to commands, authority, tiers or alerts needs a test, unit or e2e
+  (`core/api/tests/e2e.rs`).
+- px4sim results are not evidence about PX4. Mark SITL-dependent gate items open until they
+  pass on PX4 SITL.

@@ -1,0 +1,11 @@
+[package]
+name = "skywin-alerts"
+description = "Alert engine: four priority levels, de-duplication, acknowledgement"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+skywin-vehicle.workspace = true
+serde.workspace = true

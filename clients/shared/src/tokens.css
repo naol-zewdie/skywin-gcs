@@ -1,0 +1,176 @@
+/*
+ * Skywin GCS design tokens (UI-04). Every client uses only these variables.
+ *   day       indoor / normal light
+ *   night     dark field operations: warm, dim, red-shifted, no bright white
+ *   sunlight  outdoor: maximum contrast, thicker lines, larger text, no thin grey
+ * Status never depends on colour alone: components pair colour with shape and text.
+ * Fonts are system fonts so the station works with no internet (NF-05).
+ */
+
+:root,
+:root[data-theme="day"] {
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Segoe UI Mono", Consolas, monospace;
+
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 20px;
+  --fs-xxl: 28px;
+  --fw-regular: 400;
+  --fw-medium: 520;
+  --fw-bold: 650;
+
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --radius: 6px;
+  --radius-sm: 4px;
+  --line: 1px;
+  --target: 36px; /* desktop; tablets get 44px below */
+
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --surface-2: #f8f9fa;
+  --border: #dadde2;
+  --border-strong: #b9bec6;
+  --text: #0e1116;
+  --text-2: #4c5562;
+  --text-3: #79828e;
+  --accent: #0b63ce;
+  --accent-text: #ffffff;
+  --focus: #0b63ce;
+
+  --crit: #c3161c;
+  --crit-bg: #fdeaea;
+  --crit-text: #ffffff;
+  --warn: #a85400;
+  --warn-bg: #fff2df;
+  --caution: #7d6400;
+  --caution-bg: #fbf5d9;
+  --ok: #17803a;
+  --ok-bg: #e6f4ea;
+  --stale: #9aa1ab;
+
+  --sky: #6aa7e0;
+  --ground: #8a6a45;
+  --hud-line: #ffffff;
+  --map-bg: #e9ebee;
+  --map-grid: #d2d6dc;
+  --map-track: #0b63ce;
+  --map-aircraft: #0e1116;
+
+  --shadow: 0 1px 2px rgba(15, 20, 30, 0.06), 0 4px 16px rgba(15, 20, 30, 0.06);
+  color-scheme: light;
+}
+
+:root[data-theme="night"] {
+  --bg: #0b0908;
+  --surface: #14100e;
+  --surface-2: #1a1512;
+  --border: #2c2420;
+  --border-strong: #42362f;
+  --text: #d6c4b6;
+  --text-2: #9c8a7d;
+  --text-3: #6f6157;
+  --accent: #c8563c;
+  --accent-text: #120c0a;
+  --focus: #c8563c;
+
+  --crit: #ff5a45;
+  --crit-bg: #3a1410;
+  --crit-text: #160806;
+  --warn: #df8f3c;
+  --warn-bg: #2c1c0e;
+  --caution: #b89a4a;
+  --caution-bg: #241d0e;
+  --ok: #7fa772;
+  --ok-bg: #16200f;
+  --stale: #5a4f48;
+
+  --sky: #2a2a40;
+  --ground: #3a2618;
+  --hud-line: #e0a080;
+  --map-bg: #0f0c0b;
+  --map-grid: #2a221e;
+  --map-track: #c8563c;
+  --map-aircraft: #e8b090;
+
+  --shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
+}
+
+:root[data-theme="sunlight"] {
+  --fs-xs: 13px;
+  --fs-sm: 14px;
+  --fs-md: 15px;
+  --fs-lg: 17px;
+  --fs-xl: 23px;
+  --fs-xxl: 32px;
+  --fw-regular: 500;
+  --fw-medium: 650;
+  --fw-bold: 800;
+  --line: 2px;
+
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-2: #f2f2f2;
+  --border: #000000;
+  --border-strong: #000000;
+  --text: #000000;
+  --text-2: #111111;
+  --text-3: #222222;
+  --accent: #003c9e;
+  --accent-text: #ffffff;
+  --focus: #000000;
+
+  --crit: #a80000;
+  --crit-bg: #ffd9d9;
+  --crit-text: #ffffff;
+  --warn: #7a3d00;
+  --warn-bg: #ffe2b8;
+  --caution: #5c4a00;
+  --caution-bg: #fff0a8;
+  --ok: #005c1f;
+  --ok-bg: #d0f0d8;
+  --stale: #6b6b6b;
+
+  --sky: #3d8be0;
+  --ground: #6b4a22;
+  --hud-line: #ffffff;
+  --map-bg: #ffffff;
+  --map-grid: #8c8c8c;
+  --map-track: #003c9e;
+  --map-aircraft: #000000;
+
+  --shadow: none;
+  color-scheme: light;
+}
+
+@media (pointer: coarse) {
+  :root { --target: 44px; }
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; margin: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-regular);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "tnum" 1;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.stale { color: var(--stale) !important; }

@@ -1,0 +1,63 @@
+# Skywin GCS field-station configuration. Paths are relative to where skywin-core is started.
+
+station_name: field-station-1
+
+# Clients (pilot station, viewers) connect here. Stays on localhost until station-server
+# traffic is encrypted (SE-04, phase 4).
+listen: 127.0.0.1:8710
+
+data_dir: data                  # audit.jsonl, users.yaml, sessions/<utc>/telemetry.tlog
+tiers_file: config/tiers.yaml   # confirmation tiers, reviewed by operations
+static_dir: clients/pilot/dist  # built pilot station served at /
+
+# Command authority is kept this long when the holder's client disconnects (crash, reboot).
+authority_grace_s: 15
+
+# QGroundControl may only *read* through the router unless this is on. Never fly with it on.
+maintenance_mode: false
+
+record_sessions: true
+
+aircraft_names:
+  1: SW-01
+  2: SW-02
+
+links:
+  # PX4 SITL and px4sim send to 14550. A real radio usually comes in through mavlink-router or
+  # a serial port: {name: radio, role: primary, type: serial, port: COM5, baud: 57600}
+  - name: radio
+    role: primary
+    type: udp_listen
+    bind: 0.0.0.0:14550
+  # Second path (e.g. Starlink/ZeroTier). Used automatically when the primary goes quiet.
+  - name: starlink
+    role: backup
+    type: udp_listen
+    bind: 0.0.0.0:14551
+  # QGroundControl on this laptop as a backup GCS / maintenance tool:
+  # - name: qgc
+  #   role: external
+  #   type: udp_connect
+  #   remote: 127.0.0.1:14570
+
+link_timings:
+  down_after_ms: 3000
+  aircraft_quiet_ms: 2000
+  degraded_loss_pct: 10
+  degraded_rtt_ms: 1000
+
+alerts:
+  battery_warning_pct: 30
+  battery_critical_pct: 15
+  gps_min_satellites: 6
+  gps_max_hdop: 2.5
+  cell_spread_warning_v: 0.2
+
+stale_after:
+  heartbeat_ms: 3000
+  position_ms: 2000
+  attitude_ms: 1000
+  hud_ms: 2000
+  battery_ms: 5000
+  gps_ms: 3000
+  health_ms: 5000

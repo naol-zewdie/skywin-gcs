@@ -1,0 +1,11 @@
+[package]
+name = "skywin-vehicle"
+description = "Vehicle state: one source of truth per aircraft, with the age of every value"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+skywin-links.workspace = true
+serde.workspace = true

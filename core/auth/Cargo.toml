@@ -1,0 +1,16 @@
+[package]
+name = "skywin-auth"
+description = "User accounts, roles and station-bound sessions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+thiserror.workspace = true
+argon2 = "0.5"
+password-hash = { version = "0.5", features = ["getrandom"] }
+getrandom = "0.2"
+hex = "0.4"

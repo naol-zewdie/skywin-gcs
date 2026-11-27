@@ -1,0 +1,13 @@
+[package]
+name = "skywin-linkfault"
+description = "UDP proxy that injects packet loss, latency and link drops between an aircraft and the core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "linkfault"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true

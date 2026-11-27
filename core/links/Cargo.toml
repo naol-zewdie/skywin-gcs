@@ -1,0 +1,13 @@
+[package]
+name = "skywin-links"
+description = "Link manager (UDP, TCP, serial), link statistics, failover and the MAVLink router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+serialport = { version = "4", default-features = false }

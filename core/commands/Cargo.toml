@@ -1,0 +1,22 @@
+[package]
+name = "skywin-commands"
+description = "Command service: permissions, command authority, confirmation tiers, ACK handling, audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+skywin-links.workspace = true
+skywin-vehicle.workspace = true
+skywin-recorder.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+getrandom = "0.2"
+hex = "0.4"
+
+[dev-dependencies]
+proptest = "1"
