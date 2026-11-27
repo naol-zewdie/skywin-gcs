@@ -20,6 +20,7 @@ const PATHS = {
   chevron: "M8 10l4 4 4-4",
   chevronUp: "M8 14l4-4 4 4",
   bell: "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z M10 20.5a2 2 0 0 0 4 0",
+  bellOff: "M6 16V11a6 6 0 0 1 9.5-4.9 M18 11v5l1.5 2H8 M10 20.5a2 2 0 0 0 4 0 M4 4l16 16",
   power: "M12 3v8 M7 6.5a7 7 0 1 0 10 0",
   arrowUp: "M12 19V5 M6 11l6-6 6 6",
   arrowDown: "M12 5v14 M6 13l6 6 6-6",

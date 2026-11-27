@@ -22,6 +22,16 @@ import { commandTitle, outcomeOk, outcomeText } from "./commands";
 import { useCore } from "./useCore";
 
 const THEME_KEY = "skywin.theme";
+const SOUND_KEY = "skywin.sound";
+
+/** Alert tones are off unless this browser turned them on. */
+function savedSound(): boolean {
+  try {
+    return localStorage.getItem(SOUND_KEY) === "on";
+  } catch {
+    return false;
+  }
+}
 /** Snapshots arrive at 10 Hz; older than this means the core link itself is stale. */
 const CORE_STALE_MS = 1500;
 
@@ -48,6 +58,15 @@ export function App() {
   const [last, setLast] = useState<LastResult | null>(null);
   const [now, setNow] = useState(Date.now());
   const heard = useRef(new Set<number>());
+  const [sound, setSound] = useState(savedSound);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SOUND_KEY, sound ? "on" : "off");
+    } catch {
+      /* storage unavailable: the choice lasts until reload */
+    }
+  }, [sound]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -63,9 +82,9 @@ export function App() {
     return () => clearInterval(t);
   }, []);
 
-  // Alert tones: critical repeats until acknowledged; a new warning sounds once.
+  // Alert tones (when sound is on): critical repeats until acknowledged; a new warning sounds once.
   useEffect(() => {
-    if (!session) return;
+    if (!session || !sound) return;
     const t = setInterval(() => {
       const tone = toneFor(core.alerts, heard.current);
       if (tone === "critical") playCritical();
@@ -75,7 +94,7 @@ export function App() {
       }
     }, 1500);
     return () => clearInterval(t);
-  }, [core.alerts, session]);
+  }, [core.alerts, session, sound]);
 
   const aircraftList = snapshot?.aircraft ?? [];
   const a = aircraftList.find((x) => x.system_id === selected) ?? aircraftList[0] ?? null;
@@ -160,6 +179,8 @@ export function App() {
         now={now}
         theme={theme}
         onTheme={setTheme}
+        sound={sound}
+        onSound={setSound}
         onLogout={() => void client.logout()}
       />
       {coreStale && (

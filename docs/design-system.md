@@ -57,5 +57,8 @@ offline.
 - Disabled controls say why.
 - Dialogs name the action on their confirm button. Tier 3 dialogs need a reason, then a
   2-second hold.
+- Alert sounds are off by default. A bell switch in the top bar turns them on, and each
+  browser remembers the choice. When on, a critical alert repeats until acknowledged and a
+  new warning sounds once.
 - Motion is limited to the dialog opening and the unacknowledged critical banner. It is
   switched off under `prefers-reduced-motion`.

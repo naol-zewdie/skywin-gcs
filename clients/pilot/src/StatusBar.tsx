@@ -30,6 +30,8 @@ export function StatusBar({
   now,
   theme,
   onTheme,
+  sound,
+  onSound,
   onLogout,
 }: {
   aircraft: AircraftState | null;
@@ -41,6 +43,8 @@ export function StatusBar({
   now: number;
   theme: Theme;
   onTheme: (t: Theme) => void;
+  sound: boolean;
+  onSound: (on: boolean) => void;
   onLogout: () => void;
 }) {
   const a = aircraft;
@@ -129,6 +133,15 @@ export function StatusBar({
         <time className="clock num" title="Coordinated universal time">
           {utcClock(now)}
         </time>
+        <button
+          className={`icon-btn ${sound ? "" : "muted"}`}
+          onClick={() => onSound(!sound)}
+          aria-pressed={sound}
+          aria-label={sound ? "Turn alert sounds off" : "Turn alert sounds on"}
+          title={sound ? "Alert sounds on" : "Alert sounds off"}
+        >
+          <Icon name={sound ? "bell" : "bellOff"} />
+        </button>
         <div className="theme-switch" role="radiogroup" aria-label="Theme">
           {THEMES.map((t) => (
             <button key={t.id} role="radio" aria-checked={theme === t.id} aria-label={t.label} title={t.label} className={theme === t.id ? "on" : ""} onClick={() => onTheme(t.id)}>
