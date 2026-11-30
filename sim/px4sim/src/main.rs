@@ -56,6 +56,7 @@ async fn main() -> std::io::Result<()> {
             ["battery", "auto"] => f.battery_pct = None,
             ["battery", v] => f.battery_pct = v.parse().ok(),
             ["mute", s] => f.ignore_commands = *s == "on",
+            ["readback", s] => f.corrupt_readback = *s == "bad",
             ["link", n, s] => {
                 if let Some(slot) = n.parse::<usize>().ok().and_then(|n| f.link_down.get_mut(n)) {
                     *slot = *s == "down";

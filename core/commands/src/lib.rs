@@ -23,7 +23,7 @@ use skywin_proto::MavMessage;
 use skywin_recorder::{Actor, AuditLog};
 use skywin_vehicle::{Vehicle, VehicleStore};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
@@ -33,6 +33,15 @@ pub struct Ack {
     pub system_id: u8,
     pub command: MavCmd,
     pub result: MavResult,
+}
+
+/// Hooks the core installs so the command service can consult the guided procedure (launch
+/// gates) and report outcomes into the mission record, without depending on those crates.
+pub trait CommandHooks: Send + Sync {
+    /// `Err` refuses the command (e.g. "launch gate: GPS 3D fix ...").
+    fn gate(&self, aircraft: u8, command: &FlightCommand) -> Result<(), String>;
+    /// Called once per command attempt with its final outcome, refusals included.
+    fn result(&self, aircraft: u8, who: &Requester, command: &FlightCommand, outcome: CommandOutcome, detail: &str);
 }
 
 /// The session making a request.
@@ -121,6 +130,7 @@ pub struct CommandService {
     pending: Mutex<HashMap<String, Pending>>,
     inflight: Mutex<HashMap<u8, Arc<tokio::sync::Mutex<()>>>>,
     pub ack_policy: AckPolicy,
+    hooks: OnceLock<Weak<dyn CommandHooks>>,
 }
 
 /// Result of a request: the reply for the client plus anyone else who must be told.
@@ -164,7 +174,16 @@ impl CommandService {
             pending: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             ack_policy: AckPolicy::default(),
+            hooks: OnceLock::new(),
         }
+    }
+
+    pub fn set_hooks(&self, hooks: Weak<dyn CommandHooks>) {
+        let _ = self.hooks.set(hooks);
+    }
+
+    fn hooks(&self) -> Option<Arc<dyn CommandHooks>> {
+        self.hooks.get().and_then(|w| w.upgrade())
     }
 
     /// The frame loop publishes every COMMAND_ACK here.
@@ -199,6 +218,9 @@ impl CommandService {
                 aircraft,
                 json!({ "request": req.name(), "params": params_of(req), "tier": tier, "result": outcome, "detail": detail }),
             );
+            if let (Request::Command(c), Some(h)) = (req, self.hooks()) {
+                h.result(aircraft, who, c, outcome, &detail);
+            }
             result(outcome, detail)
         };
         let action = match req {
@@ -230,6 +252,10 @@ impl CommandService {
             if let Err(why) = mavmap::validate(cmd, &v) {
                 return Err(refuse(CommandOutcome::Invalid, why));
             }
+            if let Some(h) = self.hooks()
+                && let Err(why) = h.gate(aircraft, cmd) {
+                    return Err(refuse(CommandOutcome::Invalid, why));
+                }
         }
         Ok((v, name))
     }
@@ -437,6 +463,9 @@ impl CommandService {
             json!({ "request": cmd.name(), "params": cmd, "tier": tier, "reason": reason, "result": outcome,
                     "detail": detail, "link": link, "attempts": attempts, "elapsed_ms": rtt_ms }),
         );
+        if let Some(h) = self.hooks() {
+            h.result(aircraft, who, &cmd, outcome, &detail);
+        }
         let mut notices = vec![];
         if tier >= 3 {
             notices.push(Notice {

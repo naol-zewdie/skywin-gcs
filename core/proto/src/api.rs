@@ -119,6 +119,31 @@ pub enum ClientMsg {
     Cancel { req_id: u32, token: String },
     AckAlert { req_id: u32, alert_id: u32 },
     Ping { req_id: u32 },
+
+    // Phase 2: missions, procedures, records.
+    /// Mission templates and procedures available on this station.
+    ListTemplates { req_id: u32 },
+    /// Generate and validate a mission from a template (nothing is sent to the aircraft).
+    PlanMission { req_id: u32, aircraft: u8, request: MissionRequest },
+    /// Upload a planned mission and read it back to verify it. Tier 2.
+    UploadMission { req_id: u32, aircraft: u8, mission_id: String },
+    /// Start a guided procedure; creates the mission record.
+    StartProcedure { req_id: u32, aircraft: u8, procedure: String, mission_id: Option<String> },
+    /// Complete a manual, value, sign-off (tier 2) or action step.
+    CompleteStep { req_id: u32, aircraft: u8, step: String, value: Option<f64> },
+    /// Override a pending or failed step. Override role only, tier 3, reason required.
+    OverrideStep { req_id: u32, aircraft: u8, step: String },
+    /// Close the record with its outcome (post-flight). Tier 2.
+    CloseRecord { req_id: u32, aircraft: u8, outcome: MissionOutcome, reason: Option<String> },
+    ListRecords { req_id: u32 },
+    GetRecord { req_id: u32, record_id: String },
+
+    // Phase 3: fleet and maintenance.
+    GetFleet { req_id: u32 },
+    /// Record a maintenance item as done (resets its counter). Commander or admin.
+    MaintenanceDone { req_id: u32, aircraft: String, item: String, note: Option<String> },
+    /// Take an aircraft out of service, or return it. Commander or admin.
+    SetInMaintenance { req_id: u32, aircraft: String, in_maintenance: bool, note: Option<String> },
 }
 
 impl ClientMsg {
@@ -132,7 +157,19 @@ impl ClientMsg {
             | Self::Confirm { req_id, .. }
             | Self::Cancel { req_id, .. }
             | Self::AckAlert { req_id, .. }
-            | Self::Ping { req_id } => *req_id,
+            | Self::Ping { req_id }
+            | Self::ListTemplates { req_id }
+            | Self::PlanMission { req_id, .. }
+            | Self::UploadMission { req_id, .. }
+            | Self::StartProcedure { req_id, .. }
+            | Self::CompleteStep { req_id, .. }
+            | Self::OverrideStep { req_id, .. }
+            | Self::CloseRecord { req_id, .. }
+            | Self::ListRecords { req_id }
+            | Self::GetRecord { req_id, .. }
+            | Self::GetFleet { req_id }
+            | Self::MaintenanceDone { req_id, .. }
+            | Self::SetInMaintenance { req_id, .. } => *req_id,
         }
     }
 }
@@ -202,6 +239,11 @@ pub enum Reply {
     ConfirmRequired { confirm: ConfirmRequest },
     CommandResult { outcome: CommandOutcome, detail: String },
     Error { code: String, message: String },
+    Templates { templates: Vec<TemplateInfo>, procedures: Vec<ProcedureInfo> },
+    MissionPlanned { plan: Box<MissionPlan>, validation: ValidationReport },
+    Records { records: Vec<RecordListItem> },
+    Record { record: Box<RecordSummary> },
+    Fleet { aircraft: Vec<FleetAircraft>, batteries: Vec<BatteryInfo>, flightlens: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -302,6 +344,18 @@ pub struct AircraftState {
     /// Aircraft boot time of the newest position (recorded next to UTC for FlightLens).
     #[ts(type = "number | null")]
     pub time_boot_ms: Option<u32>,
+    /// Mission planned for / loaded on this aircraft.
+    pub mission: Option<MissionStatus>,
+    /// The guided procedure in progress for this aircraft.
+    pub run: Option<RunState>,
+    /// PX4 version reported by the autopilot ("1.14.3"), if known.
+    pub autopilot_version: Option<String>,
+    /// What PX4 will do if a failsafe triggers now (UI-02).
+    pub what_next: Vec<WhatNext>,
+    /// Battery use measured over the last minutes in the air, %/min.
+    pub battery_rate_pct_min: Option<f32>,
+    /// Camera trigger count since the last arm (CAMERA_TRIGGER).
+    pub camera_triggers: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -420,6 +474,447 @@ pub struct LogEntry {
     pub level: u8,
     pub aircraft: Option<u8>,
     pub text: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Missions (MD-01)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MissionType {
+    Survey,
+    Patrol,
+    Corridor,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ParamSpec {
+    pub key: String,
+    pub label: String,
+    pub unit: String,
+    pub default: f64,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TemplateInfo {
+    pub id: String,
+    pub name: String,
+    pub mission_type: MissionType,
+    pub version: u32,
+    pub description: String,
+    /// What the operator draws on the map: "area" (polygon), "points" or "line".
+    pub draw: String,
+    pub min_points: u32,
+    pub params: Vec<ParamSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MissionRequest {
+    pub template: String,
+    /// Points drawn on the map, [lat, lon].
+    pub points: Vec<[f64; 2]>,
+    #[ts(type = "Record<string, number>")]
+    pub params: std::collections::BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ItemKind {
+    Takeoff,
+    Waypoint,
+    /// Ground speed for the following legs (param = m/s).
+    ChangeSpeed,
+    CameraTriggerDistance,
+    ReturnToLaunch,
+    Land,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MissionItem {
+    pub kind: ItemKind,
+    pub lat: f64,
+    pub lon: f64,
+    pub alt_rel_m: f32,
+    /// Kind-specific value (camera trigger distance in metres).
+    pub param: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MissionPlan {
+    pub id: String,
+    pub aircraft: u8,
+    pub template: String,
+    pub template_name: String,
+    pub template_version: u32,
+    pub mission_type: MissionType,
+    pub points: Vec<[f64; 2]>,
+    #[ts(type = "Record<string, number>")]
+    pub params: std::collections::BTreeMap<String, f64>,
+    pub items: Vec<MissionItem>,
+    pub length_m: f32,
+    pub duration_s: f32,
+    #[ts(type = "number")]
+    pub created_utc_ms: u64,
+    pub created_by: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CheckStatus {
+    Pass,
+    Fail,
+    /// Could not be evaluated (missing data or model). Never counts as a pass.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ValidationCheck {
+    pub name: String,
+    pub status: CheckStatus,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ValidationReport {
+    /// No check failed. Unknown checks do not block upload but stay visible.
+    pub ok: bool,
+    pub checks: Vec<ValidationCheck>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MissionStatus {
+    pub plan_id: String,
+    pub name: String,
+    pub items: Vec<MissionItem>,
+    pub validation_ok: bool,
+    pub uploaded: bool,
+    /// Read back from the aircraft and identical to the plan.
+    pub verified: bool,
+    #[ts(type = "number | null")]
+    pub uploaded_utc_ms: Option<u64>,
+    pub current_seq: Option<u16>,
+    pub detail: Option<String>,
+    /// Progress while flying it (MD-02).
+    pub progress: Option<MissionProgress>,
+    /// Line spacing for survey coverage shading, metres.
+    pub swath_m: Option<f32>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Procedures (PR-01..03) and mission records (DP-01)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StepKind {
+    Auto,
+    Manual,
+    Value,
+    Signoff,
+    Action,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StepStatus {
+    Pending,
+    Passed,
+    Failed,
+    Overridden,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct StepState {
+    pub id: String,
+    pub phase: String,
+    pub kind: StepKind,
+    pub text: String,
+    pub role: Role,
+    pub status: StepStatus,
+    /// Live evaluation of an automatic check while it is pending.
+    pub live: Option<CheckStatus>,
+    pub detail: Option<String>,
+    pub value: Option<f64>,
+    pub unit: Option<String>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub by: Option<String>,
+    #[ts(type = "number | null")]
+    pub at_utc_ms: Option<u64>,
+    pub override_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PhaseState {
+    pub id: String,
+    pub name: String,
+    pub steps: Vec<StepState>,
+    pub complete: bool,
+    /// An earlier phase is not complete yet.
+    pub locked: bool,
+    /// Commands this phase gates (e.g. arm, takeoff).
+    pub gates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MissionOutcome {
+    Completed,
+    Partial,
+    Aborted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RunState {
+    pub record_id: String,
+    pub procedure_id: String,
+    pub procedure_name: String,
+    pub procedure_version: u32,
+    pub mission_id: Option<String>,
+    pub override_role: Role,
+    pub phases: Vec<PhaseState>,
+    pub closed: bool,
+    pub outcome: Option<MissionOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProcedureInfo {
+    pub id: String,
+    pub name: String,
+    pub version: u32,
+    pub applies_to: Vec<MissionType>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RecordListItem {
+    pub id: String,
+    pub aircraft: u8,
+    pub aircraft_name: String,
+    pub mission_name: Option<String>,
+    #[ts(type = "number")]
+    pub started_utc_ms: u64,
+    #[ts(type = "number | null")]
+    pub closed_utc_ms: Option<u64>,
+    pub outcome: Option<MissionOutcome>,
+    pub overrides: u32,
+    pub verdict: Option<String>,
+    pub sync: Option<SyncState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RecordEvent {
+    #[ts(type = "number")]
+    pub t_utc_ms: u64,
+    pub kind: String,
+    pub text: String,
+}
+
+/// The mission record (DP-01), assembled for the post-flight summary.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RecordSummary {
+    pub id: String,
+    pub aircraft: u8,
+    pub aircraft_name: String,
+    pub core_version: String,
+    pub station: String,
+    pub mission: Option<MissionPlan>,
+    pub procedure_id: String,
+    pub procedure_name: String,
+    pub procedure_version: u32,
+    /// Everyone who acted, as "user (roles) at station".
+    pub crew: Vec<String>,
+    #[ts(type = "number")]
+    pub started_utc_ms: u64,
+    #[ts(type = "number | null")]
+    pub takeoff_utc_ms: Option<u64>,
+    #[ts(type = "number | null")]
+    pub landing_utc_ms: Option<u64>,
+    #[ts(type = "number | null")]
+    pub closed_utc_ms: Option<u64>,
+    pub flight_duration_s: Option<f32>,
+    pub outcome: Option<MissionOutcome>,
+    pub outcome_reason: Option<String>,
+    pub closed_by: Option<String>,
+    pub steps: Vec<StepState>,
+    pub overrides: Vec<StepState>,
+    pub commands: Vec<RecordEvent>,
+    pub alerts: Vec<RecordEvent>,
+    /// Session telemetry log for FlightLens.
+    pub tlog: Option<String>,
+    /// This flight's log and its FlightLens analysis (DP-02).
+    pub log: Option<LogSync>,
+    /// Battery IDs used on this flight.
+    pub batteries: Vec<String>,
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// What happens next (UI-02)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum FailsafeEvent {
+    LinkLoss,
+    LowBattery,
+    Geofence,
+    RcLoss,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct WhatNext {
+    pub event: FailsafeEvent,
+    /// "Link lost now: hold 10 s, then return home at 60 m, about 4 min".
+    pub text: String,
+    /// The parameters used, e.g. "NAV_DLL_ACT=2, COM_DL_LOSS_T=10 s".
+    pub source: String,
+    /// Unknown: a parameter or the PX4 version is not in the mapping. Never a guess.
+    pub known: bool,
+    /// The configured outcome deserves attention (failsafe disabled, fence close, ...).
+    pub caution: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Survey progress (MD-02)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct MissionProgress {
+    /// Distance flown along the planned route, 0-100.
+    pub percent: f32,
+    pub remaining_m: f32,
+    /// Survey lines completed / total (surveys only).
+    pub lines_done: Option<u32>,
+    pub lines_total: Option<u32>,
+    /// Index of each completed line, for the coverage shading.
+    pub lines_covered: Vec<u32>,
+    pub photos: Option<u32>,
+    pub photos_planned: Option<u32>,
+    /// Time to the end of the mission including the return, at the planned speed.
+    pub eta_s: Option<f32>,
+    /// Battery expected on landing, from the measured consumption. `None` = not enough data.
+    pub battery_at_finish_pct: Option<f32>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Data platform: FlightLens sync (DP-02), maintenance and fleet (DP-03, DP-04)
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum SyncState {
+    /// Waiting for FlightLens (not reachable, or not configured).
+    Queued,
+    /// Uploaded; FlightLens is analysing it.
+    Analysing,
+    /// Verdict received and written into the record.
+    Done,
+    /// FlightLens could not read or analyse the log.
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct LogSync {
+    pub state: SyncState,
+    pub path: String,
+    pub sha256: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub flightlens_id: Option<String>,
+    /// healthy | attention | problem | insufficient_data (FlightLens' words).
+    pub verdict: Option<String>,
+    #[ts(type = "number | null")]
+    pub score: Option<i64>,
+    #[ts(type = "number | null")]
+    pub problems: Option<i64>,
+    #[ts(type = "number | null")]
+    pub attentions: Option<i64>,
+    pub report_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum FleetState {
+    Ready,
+    CheckRequired,
+    InMaintenance,
+    Flying,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct MaintenanceItem {
+    pub id: String,
+    pub text: String,
+    /// Hours (or cycles) used since the item was last done.
+    pub used: f32,
+    pub limit: f32,
+    pub unit: String,
+    pub due: bool,
+    #[ts(type = "number | null")]
+    pub last_done_utc_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct FleetAircraft {
+    pub name: String,
+    pub system_id: Option<u8>,
+    pub state: FleetState,
+    /// Why the state is what it is ("Airframe inspection overdue", "FlightLens: problem").
+    pub reasons: Vec<String>,
+    pub flights: u32,
+    pub hours: f32,
+    #[ts(type = "number | null")]
+    pub last_flight_utc_ms: Option<u64>,
+    pub last_verdict: Option<String>,
+    pub last_report_url: Option<String>,
+    pub items: Vec<MaintenanceItem>,
+    pub maintenance_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct BatteryInfo {
+    pub id: String,
+    pub cycles: u32,
+    pub max_cycles: u32,
+    pub due: bool,
+    #[ts(type = "number | null")]
+    pub last_used_utc_ms: Option<u64>,
 }
 
 #[cfg(test)]

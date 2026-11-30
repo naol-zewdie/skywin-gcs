@@ -1,0 +1,4 @@
+# Keep LF in the repository; Windows tools handle it.
+* text=auto eol=lf
+*.png binary
+*.tlog binary

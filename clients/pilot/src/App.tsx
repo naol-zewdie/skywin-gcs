@@ -11,9 +11,20 @@ import {
   toneFor,
   type AuthorityAction,
   type FlightCommand,
+  type MissionOutcome,
   type PendingConfirm,
+  type ProcedureInfo,
+  type RecordListItem,
+  type RecordSummary,
   type Reply,
+  type TemplateInfo,
 } from "@skywin/shared";
+import { Plan, type PlanDraft, type PlanResult } from "./Plan";
+import { Checklist } from "./Checklist";
+import { RecordList, RecordView } from "./Records";
+import { Fleet } from "./Fleet";
+import { SurveyProgress, WhatNextPanel } from "./WhatNext";
+import type { BatteryInfo, FleetAircraft } from "@skywin/shared";
 import { Login } from "./Login";
 import { StatusBar, type Theme } from "./StatusBar";
 import { Telemetry } from "./Telemetry";
@@ -47,6 +58,16 @@ function savedTheme(): Theme {
 
 type Pending = PendingConfirm & { onResult: (r: Reply) => void };
 
+type Tab = "fly" | "checklist" | "plan" | "fleet" | "records";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "fly", label: "Fly" },
+  { id: "checklist", label: "Checklist" },
+  { id: "plan", label: "Plan" },
+  { id: "fleet", label: "Fleet" },
+  { id: "records", label: "Records" },
+];
+const EMPTY_DRAFT: PlanDraft = { template: null, points: [], params: {}, drawing: false };
+
 export function App() {
   const core = useCore();
   const { client, session, snapshot } = core;
@@ -59,6 +80,30 @@ export function App() {
   const [now, setNow] = useState(Date.now());
   const heard = useRef(new Set<number>());
   const [sound, setSound] = useState(savedSound);
+  const [tab, setTab] = useState<Tab>("fly");
+  const [templates, setTemplates] = useState<TemplateInfo[]>([]);
+  const [procedures, setProcedures] = useState<ProcedureInfo[]>([]);
+  const [draft, setDraft] = useState<PlanDraft>(EMPTY_DRAFT);
+  const [planResult, setPlanResult] = useState<PlanResult | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  const [records, setRecords] = useState<RecordListItem[] | null>(null);
+  const [record, setRecord] = useState<RecordSummary | null>(null);
+  const [fleet, setFleet] = useState<{ aircraft: FleetAircraft[] | null; batteries: BatteryInfo[]; flightlens: string | null }>({
+    aircraft: null,
+    batteries: [],
+    flightlens: null,
+  });
+
+  // Templates and procedures, once per session.
+  useEffect(() => {
+    if (!session) return;
+    void client.request({ type: "list_templates" }).then((r) => {
+      if (r.status === "templates") {
+        setTemplates(r.templates);
+        setProcedures(r.procedures);
+      }
+    });
+  }, [session, client]);
 
   useEffect(() => {
     try {
@@ -160,6 +205,67 @@ export function App() {
 
   const ack = (id: number) => void client.request({ type: "ack_alert", alert_id: id });
 
+  /** Send a request; ask for confirmation when the core wants it; show the result. */
+  const act = async (title: string, body: Parameters<typeof client.request>[0], after?: (r: Reply) => void) => {
+    setBusy(true);
+    const r = await client.request(body);
+    setBusy(false);
+    if (r.status === "confirm_required") {
+      setConfirmError(null);
+      setPending({
+        title,
+        confirm: r.confirm,
+        receivedAt: Date.now(),
+        onResult: (res) => {
+          finish(title, res);
+          after?.(res);
+        },
+      });
+    } else {
+      finish(title, r);
+      after?.(r);
+    }
+  };
+
+  const generate = async () => {
+    if (!a || !draft.template) return;
+    setBusy(true);
+    setPlanError(null);
+    const r = await client.request({
+      type: "plan_mission",
+      aircraft: a.system_id,
+      request: { template: draft.template.id, points: draft.points, params: draft.params },
+    });
+    setBusy(false);
+    if (r.status === "mission_planned") {
+      setPlanResult({ plan: r.plan, validation: r.validation });
+      setDraft({ ...draft, drawing: false });
+    } else if (r.status === "error") setPlanError(r.message);
+  };
+
+  const applyFleet = (r: Reply) => {
+    if (r.status === "fleet") setFleet({ aircraft: r.aircraft, batteries: r.batteries, flightlens: r.flightlens });
+    else if (r.status === "error") setLast({ title: "Fleet", ok: false, text: r.message, at: Date.now() });
+  };
+  const loadFleet = async () => applyFleet(await client.request({ type: "get_fleet" }));
+
+  const loadRecords = async () => {
+    setRecords(null);
+    const r = await client.request({ type: "list_records" });
+    setRecords(r.status === "records" ? r.records : []);
+  };
+
+  const openRecord = async (id: string) => {
+    const r = await client.request({ type: "get_record", record_id: id });
+    if (r.status === "record") setRecord(r.record);
+  };
+
+  useEffect(() => {
+    if (tab === "records" && session) void loadRecords();
+    if (tab === "fleet" && session) void loadFleet();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, session]);
+
   if (!session) {
     return <Login client={client} conn={core.conn} coreStation={core.station} coreVersion={core.coreVersion} />;
   }
@@ -207,19 +313,120 @@ export function App() {
       <main className="workspace">
         <div className="stage">
           <div className="stage-map">
-            <MapView a={a} theme={theme} />
+            <MapView
+              a={a}
+              theme={theme}
+              route={tab === "plan" && planResult ? planResult.plan.items : (a?.mission?.items ?? null)}
+              drawing={
+                tab === "plan" && draft.template
+                  ? {
+                      shape: draft.template.draw,
+                      points: draft.points,
+                      active: draft.drawing,
+                      onAdd: (pt) => setDraft((d) => ({ ...d, points: [...d.points, pt] })),
+                    }
+                  : null
+              }
+            />
           </div>
           <AlertDrawer alerts={core.alerts} log={core.log} onAck={ack} canAck={canAck} />
         </div>
         <aside className="rail" aria-label="Aircraft">
-          <div className="rail-hud">
-            <Hud a={a} />
-          </div>
-          {a ? (
-            <>
-              <Controls a={a} session={session} busy={busy} last={last} onCommand={command} onAuthority={authority} />
-              <Telemetry a={a} links={snapshot?.links ?? []} />
-            </>
+          <nav className="rail-tabs" role="tablist" aria-label="Station views">
+            {TABS.map((t) => (
+              <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
+                {t.label}
+                {t.id === "checklist" && a?.run && !a.run.closed && <span className="tab-dot" aria-label="in progress" />}
+              </button>
+            ))}
+          </nav>
+          {tab === "fly" && (
+            <div className="rail-hud">
+              <Hud a={a} />
+            </div>
+          )}
+          {tab === "fleet" ? (
+            <Fleet
+              aircraft={fleet.aircraft}
+              batteries={fleet.batteries}
+              flightlens={fleet.flightlens}
+              canMaintain={session.roles.some((r) => r === "commander" || r === "admin")}
+              busy={busy}
+              onRefresh={() => void loadFleet()}
+              onDone={async (aircraft, item) => {
+                setBusy(true);
+                applyFleet(await client.request({ type: "maintenance_done", aircraft, item, note: null }));
+                setBusy(false);
+              }}
+              onService={async (aircraft, out, note) => {
+                setBusy(true);
+                applyFleet(await client.request({ type: "set_in_maintenance", aircraft, in_maintenance: out, note }));
+                setBusy(false);
+              }}
+            />
+          ) : tab === "records" ? (
+            <RecordList records={records} onOpen={(id) => void openRecord(id)} onRefresh={() => void loadRecords()} />
+          ) : a ? (
+            tab === "fly" ? (
+              <>
+                <Controls a={a} session={session} busy={busy} last={last} onCommand={command} onAuthority={authority} />
+                {a.mission?.progress && <SurveyProgress p={a.mission.progress} name={a.mission.name} />}
+                <WhatNextPanel items={a.what_next} />
+                <Telemetry a={a} links={snapshot?.links ?? []} />
+              </>
+            ) : tab === "checklist" ? (
+              <>
+                <Checklist
+                  a={a}
+                  session={session}
+                  procedures={procedures}
+                  plannedMissionId={planResult?.plan.id ?? a.mission?.plan_id ?? null}
+                  busy={busy}
+                  onStart={(procedure, missionId) =>
+                    void act("Start checklist", { type: "start_procedure", aircraft: a.system_id, procedure, mission_id: missionId })
+                  }
+                  onComplete={(step, value) => {
+                    // The confirmation names the action it performs.
+                    const kind = a.run?.phases.flatMap((p) => p.steps).find((s) => s.id === step)?.kind;
+                    const title = kind === "action" ? "Upload and verify" : kind === "signoff" ? "Sign off" : "Checklist step";
+                    void act(title, { type: "complete_step", aircraft: a.system_id, step, value });
+                  }}
+                  onOverride={(step) => void act("Override step", { type: "override_step", aircraft: a.system_id, step })}
+                  onClose={(outcome: MissionOutcome, reason) =>
+                    void act("Close the record", { type: "close_record", aircraft: a.system_id, outcome, reason })
+                  }
+                  onViewRecord={(id) => void openRecord(id)}
+                />
+                {last && (
+                  <p className={`result rail-result ${last.ok ? "ok" : "fail"}`} role="status">
+                    <Icon name={last.ok ? "check" : "x"} size={16} />
+                    <span>
+                      <strong>{last.title}</strong> {last.text}
+                    </span>
+                  </p>
+                )}
+              </>
+            ) : (
+              <Plan
+                a={a}
+                templates={templates}
+                draft={draft}
+                setDraft={setDraft}
+                result={planResult}
+                busy={busy}
+                error={planError}
+                canPlan={session.roles.includes("pilot") || session.roles.includes("commander")}
+                hasOpenRun={!!a.run && !a.run.closed}
+                onGenerate={() => void generate()}
+                onUpload={() => planResult && void act("Upload mission", { type: "upload_mission", aircraft: a.system_id, mission_id: planResult.plan.id })}
+                onStartProcedure={() =>
+                  planResult &&
+                  void act("Start checklist", { type: "start_procedure", aircraft: a.system_id, procedure: procedures[0]?.id ?? "standard", mission_id: planResult.plan.id }, (r) => {
+                    if (r.status === "ok") setTab("checklist");
+                  })
+                }
+              />
+            )
           ) : (
             <section className="rail-section rail-empty">
               <h3>No aircraft yet</h3>
@@ -229,6 +436,7 @@ export function App() {
         </aside>
       </main>
       {pending && <ConfirmDialog pending={pending} onConfirm={confirm} onCancel={cancel} busy={busy} error={confirmError} />}
+      {record && <RecordView r={record} onClose={() => setRecord(null)} />}
     </div>
   );
 }

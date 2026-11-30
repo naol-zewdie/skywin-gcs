@@ -99,6 +99,14 @@ pub struct Vehicle {
     pub home: Option<Home>,
     track: VecDeque<[f64; 2]>,
     track_at: Option<Instant>,
+
+    /// Parameters read from the autopilot (PARAM_VALUE), decoded to numbers.
+    pub params: HashMap<String, f64>,
+    /// AUTOPILOT_VERSION.flight_sw_version (major<<24 | minor<<16 | patch<<8 | type).
+    pub flight_sw_version: Option<u32>,
+    /// Battery samples in the air, for the consumption rate.
+    battery_hist: VecDeque<(Instant, f32)>,
+    pub camera_triggers: Option<u32>,
 }
 
 /// Sensors listed in the health panel, in display order.
@@ -116,6 +124,29 @@ const SENSORS: &[(&str, MavSysStatusSensor)] = &[
 ];
 
 const TRACK_POINTS: usize = 900;
+/// Consumption rate needs at least this much flight, and uses at most the last few minutes.
+const RATE_MIN_SPAN: Duration = Duration::from_secs(60);
+const RATE_WINDOW: Duration = Duration::from_secs(180);
+
+/// PX4 sends integer parameters "bytewise": the integer's bits travel in the float field.
+pub fn decode_param(value: f32, ty: MavParamType) -> f64 {
+    let bits = value.to_bits();
+    match ty {
+        MavParamType::MAV_PARAM_TYPE_REAL32 | MavParamType::MAV_PARAM_TYPE_REAL64 => value as f64,
+        MavParamType::MAV_PARAM_TYPE_INT32 => bits as i32 as f64,
+        MavParamType::MAV_PARAM_TYPE_UINT32 => bits as f64,
+        MavParamType::MAV_PARAM_TYPE_INT16 => bits as u16 as i16 as f64,
+        MavParamType::MAV_PARAM_TYPE_UINT16 => bits as u16 as f64,
+        MavParamType::MAV_PARAM_TYPE_INT8 => bits as u8 as i8 as f64,
+        MavParamType::MAV_PARAM_TYPE_UINT8 => bits as u8 as f64,
+        _ => value as f64,
+    }
+}
+
+/// "1.14.3" from AUTOPILOT_VERSION.flight_sw_version.
+pub fn version_string(v: u32) -> String {
+    format!("{}.{}.{}", v >> 24, (v >> 16) & 0xFF, (v >> 8) & 0xFF)
+}
 
 fn age(at: Option<Instant>, now: Instant, stale_ms: u64) -> Freshness {
     match at {
@@ -152,6 +183,17 @@ impl Vehicle {
         }
     }
 
+    /// Battery used per minute over the last few minutes in the air; `None` with too little data.
+    pub fn battery_rate_pct_min(&self) -> Option<f32> {
+        let (t0, p0) = self.battery_hist.front()?;
+        let (t1, p1) = self.battery_hist.back()?;
+        let span = t1.saturating_duration_since(*t0);
+        if span < RATE_MIN_SPAN {
+            return None;
+        }
+        Some(((p0 - p1) / (span.as_secs_f32() / 60.0)).max(0.0))
+    }
+
     pub fn distance_home_m(&self) -> Option<f32> {
         let h = self.home.as_ref()?;
         Some(distance_m(self.lat?, self.lon?, h.lat, h.lon) as f32)
@@ -182,6 +224,10 @@ impl Vehicle {
                     self.mode = Some(mode);
                 }
                 let armed = hb.base_mode.contains(MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
+                if armed && self.armed == Some(false) {
+                    self.camera_triggers = Some(0);
+                    self.battery_hist.clear();
+                }
                 if self.armed != Some(armed) {
                     if self.armed.is_some() || armed {
                         events.push(VehicleEvent::ArmedChanged { system_id: sid, armed });
@@ -234,6 +280,14 @@ impl Vehicle {
                 self.battery_v = (s.voltage_battery != u16::MAX).then(|| s.voltage_battery as f32 / 1000.0);
                 self.battery_a = (s.current_battery >= 0).then(|| s.current_battery as f32 / 100.0);
                 self.battery_pct = (s.battery_remaining >= 0).then_some(s.battery_remaining as f32);
+                if let (Some(p), Some(LandedState::InAir | LandedState::Landing)) = (self.battery_pct, self.landed) {
+                    if self.battery_hist.back().is_none_or(|(t, _)| now.saturating_duration_since(*t) >= Duration::from_secs(5)) {
+                        self.battery_hist.push_back((now, p));
+                    }
+                    while self.battery_hist.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > RATE_WINDOW) {
+                        self.battery_hist.pop_front();
+                    }
+                }
             }
             MavMessage::BATTERY_STATUS(b) if b.id == 0 => {
                 let cells: Vec<f32> = b
@@ -284,6 +338,18 @@ impl Vehicle {
                 if !text.is_empty() {
                     events.push(VehicleEvent::StatusText { system_id: sid, severity: t.severity as u8, text });
                 }
+            }
+            MavMessage::PARAM_VALUE(pv) => {
+                let id = pv.param_id.to_str().unwrap_or("").trim_end_matches('\0').to_string();
+                if !id.is_empty() {
+                    self.params.insert(id, decode_param(pv.param_value, pv.param_type));
+                }
+            }
+            MavMessage::AUTOPILOT_VERSION(av) if component_id == 1 => {
+                self.flight_sw_version = Some(av.flight_sw_version);
+            }
+            MavMessage::CAMERA_TRIGGER(_) => {
+                self.camera_triggers = Some(self.camera_triggers.unwrap_or(0) + 1);
             }
             MavMessage::COMMAND_ACK(a) => {
                 events.push(VehicleEvent::CommandAck { system_id: sid, command: a.command, result: a.result });
@@ -363,6 +429,12 @@ impl Vehicle {
             authority: None,
             track: self.track.iter().copied().collect(),
             time_boot_ms: self.time_boot_ms,
+            mission: None,
+            run: None,
+            autopilot_version: self.flight_sw_version.map(version_string),
+            what_next: vec![],
+            battery_rate_pct_min: self.battery_rate_pct_min(),
+            camera_triggers: self.camera_triggers,
         }
     }
 }
@@ -525,6 +597,30 @@ mod tests {
         assert!(!v.airborne());
         v.landed = Some(LandedState::InAir);
         assert!(v.airborne());
+    }
+
+    #[test]
+    fn px4_integer_params_are_bytewise() {
+        // PX4 sends NAV_DLL_ACT=2 as the bits of the integer 2 in the float field.
+        let v = f32::from_bits(2);
+        assert_eq!(decode_param(v, MavParamType::MAV_PARAM_TYPE_INT32), 2.0);
+        assert_eq!(decode_param(f32::from_bits((-1i32) as u32), MavParamType::MAV_PARAM_TYPE_INT32), -1.0);
+        assert_eq!(decode_param(0.15, MavParamType::MAV_PARAM_TYPE_REAL32), 0.15f32 as f64);
+        assert_eq!(version_string((1 << 24) | (14 << 16) | (3 << 8) | 255), "1.14.3");
+    }
+
+    #[test]
+    fn battery_rate_needs_a_minute_of_flight() {
+        let t = Instant::now();
+        let mut v = Vehicle { landed: Some(LandedState::InAir), ..Default::default() };
+        let status = |pct: i8| MavMessage::SYS_STATUS(SYS_STATUS_DATA { battery_remaining: pct, ..Default::default() });
+        let mut ev = vec![];
+        v.apply(&status(90), 1, t, &mut ev);
+        v.apply(&status(89), 1, t + Duration::from_secs(30), &mut ev);
+        assert_eq!(v.battery_rate_pct_min(), None);
+        v.apply(&status(87), 1, t + Duration::from_secs(90), &mut ev);
+        let r = v.battery_rate_pct_min().unwrap();
+        assert!((r - 2.0).abs() < 0.01, "{r}");
     }
 
     #[test]

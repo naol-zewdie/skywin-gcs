@@ -11,6 +11,8 @@ pub enum Action {
     Fly,
     Dangerous,
     ClaimOrRelease,
+    /// Plan missions, run procedures (pilot drafts, commander approves via sign-off steps).
+    Plan,
     TakeOver,
     AckAlert,
 }
@@ -18,7 +20,7 @@ pub enum Action {
 /// Permission matrix. Roles add up; admins and observers never fly.
 pub fn allowed(roles: &[Role], action: Action) -> bool {
     roles.iter().any(|r| match action {
-        Action::Fly | Action::Dangerous | Action::ClaimOrRelease => matches!(r, Role::Pilot | Role::Commander),
+        Action::Fly | Action::Dangerous | Action::ClaimOrRelease | Action::Plan => matches!(r, Role::Pilot | Role::Commander),
         Action::TakeOver => *r == Role::Commander,
         Action::AckAlert => matches!(r, Role::Pilot | Role::Payload | Role::Commander),
     })

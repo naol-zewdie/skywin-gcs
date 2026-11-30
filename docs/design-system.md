@@ -60,5 +60,17 @@ offline.
 - Alert sounds are off by default. A bell switch in the top bar turns them on, and each
   browser remembers the choice. When on, a critical alert repeats until acknowledged and a
   new warning sounds once.
+- The rail has four views: **Fly** (attitude, next action, telemetry), **Checklist** (the
+  guided procedure), **Plan** (template, drawing, settings, validation) and **Records**.
+- **Planning colours:** points the operator draws on the map are cyan ("selected"). The planned
+  route is dashed magenta and the flown track is solid magenta.
+- **Validation results:** pass is a green tick, fail a red cross, and unknown an amber circle
+  with the reason. Unknown is never shown as a pass.
+- **Checklist steps:**
+  - each step shows who must do it;
+  - finished steps show who did them and when;
+  - locked phases show a lock and their count;
+  - "Override" appears only where it is the way forward: a failed step, an automatic check that
+    is not passing, or a gating check.
 - Motion is limited to the dialog opening and the unacknowledged critical banner. It is
   switched off under `prefers-reduced-motion`.

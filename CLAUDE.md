@@ -12,6 +12,10 @@
   stale, with their age.
 - In-flight safety rules assume airborne when the landed state is unknown.
 - Audit entries are append-only and hash-chained. Never rewrite `data/audit.jsonl`.
+- Procedure checks treat a missing or stale value as unknown, never as a pass. Mission
+  validation reports unknown (for example terrain) instead of guessing.
+- Procedures and templates are data. Bump `version` when you change one; the version is stored
+  in every mission record. Closed records never change.
 
 ## Frames and units
 - Positions are WGS84 degrees. Altitudes are metres: `alt_amsl_m` above mean sea level,

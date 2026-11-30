@@ -18,6 +18,21 @@ pub struct Config {
     #[serde(default)]
     pub users_file: Option<PathBuf>,
     pub tiers_file: PathBuf,
+    #[serde(default = "default_templates")]
+    pub templates_dir: PathBuf,
+    #[serde(default = "default_procedures")]
+    pub procedures_dir: PathBuf,
+    #[serde(default)]
+    pub mission_limits: skywin_missions::Limits,
+    /// Versioned PX4 parameter mappings for the what-next engine (UI-02).
+    #[serde(default = "default_px4_params")]
+    pub px4_params_dir: PathBuf,
+    /// Maintenance rules (DP-03).
+    #[serde(default = "default_maintenance")]
+    pub maintenance_file: PathBuf,
+    /// FlightLens server for automatic log analysis (DP-02). Logs queue until it is reachable.
+    #[serde(default)]
+    pub flightlens: Option<skywin_sync::FlightLensConfig>,
     #[serde(default)]
     pub alerts: AlertConfig,
     /// Built pilot station to serve at `/` (optional).
@@ -40,6 +55,10 @@ pub struct Config {
 }
 
 fn default_grace() -> u64 { 15 }
+fn default_templates() -> PathBuf { "config/templates".into() }
+fn default_procedures() -> PathBuf { "config/procedures".into() }
+fn default_px4_params() -> PathBuf { "config/px4-params".into() }
+fn default_maintenance() -> PathBuf { "config/maintenance.yaml".into() }
 fn default_true() -> bool { true }
 
 impl Config {

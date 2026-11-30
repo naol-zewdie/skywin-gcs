@@ -4,13 +4,23 @@ An operations ground control station for Skywin's PX4 aircraft. A **core service
 aircraft links and enforces every safety rule. Pilot, payload, commander and browser stations
 are clients of the core. QGroundControl remains the tool for setup and calibration.
 
-This repository holds **phases 0–1** of the build plan:
+This repository holds **phases 0–3** of the build plan: the single-operator MVP plus the data
+platform. It contains:
 - the core service;
 - the pilot station;
+- mission templates with upload and read-back;
+- guided procedures with launch gates;
+- mission records;
+- what happens next on a failsafe, from PX4's own parameters;
+- survey progress;
+- automatic FlightLens analysis of every flight;
+- fleet and maintenance tracking;
 - the simulation and link-fault tools.
 
-See [docs/phase-1-verification.md](docs/phase-1-verification.md) for what is verified and what
-is still open.
+Verification status, including what is still open:
+- [Phase 1](docs/phase-1-verification.md)
+- [Phase 2](docs/phase-2-verification.md)
+- [Phase 3](docs/phase-3-verification.md)
 
 ```
 core/        Rust workspace (one crate per module, plan section 12)
@@ -18,13 +28,18 @@ core/        Rust workspace (one crate per module, plan section 12)
   links/       UDP/TCP/serial links, loss/RTT/RSSI stats, primary/backup failover, router
   vehicle/     one source of truth per aircraft, with the age of every value
   commands/    permission matrix, command authority, confirmation tiers, COMMAND_ACK, audit
+  missions/    templates, mission generation and validation, MAVLink upload + read-back
+  procedures/  YAML procedures, check expressions, overrides, launch gates
+  records/     mission records in SQLite, FlightLens sync queue, fleet and maintenance
+  whatnext/    failsafe outcomes from PX4 parameters through a versioned mapping
+  sync/        sync agent: flight logs to FlightLens, verdicts back into records
   alerts/      four alert levels, de-duplication, acknowledgement
   recorder/    hash-chained audit log, per-session tlog + events
   auth/        accounts (Argon2id), station-bound sessions
   api/         skywin-core binary: config, runtime, WebSocket API, CLI
 clients/     npm workspace: shared/ (tokens, API client, map, HUD, alerts) and pilot/
 sim/         px4sim (simulated PX4 quad) and linkfault (loss/latency/drop proxy)
-config/      station.yaml, tiers.yaml
+config/      station.yaml, tiers.yaml, templates/, procedures/, px4-params/, maintenance.yaml
 docs/        ADRs and verification status
 ```
 
@@ -39,15 +54,18 @@ You need:
 powershell -ExecutionPolicy Bypass -File scripts\demo.ps1
 ```
 
-Open http://127.0.0.1:8710 and sign in as `pilot` with the password `skywin-demo`. The demo
-also creates `payload`, `commander` and `observer` accounts, for simulation only.
+Open http://127.0.0.1:8710 and sign in as `lead` with the password `skywin-demo`. `lead`
+holds the pilot, payload and commander roles, so one person can run a whole flight. The demo
+also creates separate `pilot`, `payload`, `commander` and `observer` accounts, for simulation
+only.
 
-Then try this sequence:
-1. Take authority.
-2. Arm (tier 2).
-3. Take off.
-4. Mission.
-5. Return.
+Then try a full mission:
+1. On **Fly**, take command.
+2. On **Plan**, choose Area survey, click four corners on the map, then press Plan and check.
+3. Press Start checklist with this mission. On **Checklist**, work through the phases: tick the
+   manual steps, enter the wind, upload and verify, then sign off.
+4. Arm and start the mission from **Fly**. Arming is refused until the launch phase passes.
+5. After landing, finish post-flight and close the record. Open it under **Records**.
 
 Use a second browser window as `commander` to try a take-over (tier 3).
 

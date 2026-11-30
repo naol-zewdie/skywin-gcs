@@ -8,6 +8,16 @@ listen: 127.0.0.1:8710
 
 data_dir: data                  # audit.jsonl, users.yaml, sessions/<utc>/telemetry.tlog
 tiers_file: config/tiers.yaml   # confirmation tiers, reviewed by operations
+templates_dir: config/templates # mission templates (MD-01)
+procedures_dir: config/procedures # guided procedures (PR-01)
+px4_params_dir: config/px4-params # PX4 failsafe parameter mappings, per PX4 version (UI-02)
+maintenance_file: config/maintenance.yaml # maintenance rules (DP-03)
+
+# FlightLens analyses every flight log after its record closes (DP-02). Logs wait in a queue
+# (data/records.db) while it is unreachable and are sent when it comes back.
+flightlens:
+  url: http://127.0.0.1:3001
+  poll_s: 5
 static_dir: clients/pilot/dist  # built pilot station served at /
 
 # Command authority is kept this long when the holder's client disconnects (crash, reboot).
@@ -45,6 +55,16 @@ link_timings:
   aircraft_quiet_ms: 2000
   degraded_loss_pct: 10
   degraded_rtt_ms: 1000
+
+# Mission validation limits (MD-01). Consumption is a planning figure: calibrate it per
+# aircraft type from FlightLens flight history.
+mission_limits:
+  min_alt_m: 15
+  max_alt_m: 120
+  max_range_m: 2000
+  battery_reserve_pct: 25
+  consumption_pct_per_min: 2.5
+  max_items: 300
 
 alerts:
   battery_warning_pct: 30

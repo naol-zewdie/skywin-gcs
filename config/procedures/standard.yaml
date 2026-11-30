@@ -1,0 +1,76 @@
+# Standard Skywin procedure for every mission type (PR-01). Changed by the operations team
+# without a software release; bump `version` on every change (it is stored in each record).
+#
+# Step types:
+#   auto     checked by the core from live telemetry (`check`); unknown values never pass
+#   manual   ticked by the named role
+#   value    a number typed by the named role, checked against min/max
+#   signoff  the named role approves, with a tier 2 confirmation
+#   action   the core does it on request (upload_mission)
+# Version history: 1 first release; 2 adds the battery number (fleet battery cycles).
+# A phase unlocks when every step before it has passed or been overridden. `gates` lists the
+# commands the core refuses until that phase's steps pass. Only `override_role` can override
+# a step, with a typed reason (tier 3); overrides are shown in red in the record.
+
+id: standard
+name: Standard flight
+version: 2
+applies_to: [survey, patrol, corridor]
+override_role: commander
+
+phases:
+  - id: preflight
+    name: Pre-flight
+    steps:
+      - {id: aircraft, type: manual, role: pilot, text: Aircraft ID matches the log book}
+      # The step id `battery_id` is special: its value is stored as the battery used on this
+      # flight and counts one cycle for that battery in the fleet view (DP-03).
+      - {id: battery_id, type: value, role: pilot, text: Battery number, min: 1, max: 9999}
+      - {id: props, type: manual, role: pilot, text: Propellers inspected and secure}
+      - {id: battery_full, type: auto, role: pilot, text: Battery charged and balanced, check: battery_pct >= 95 and cell_spread_v < 0.05}
+      - {id: wind, type: value, role: commander, text: Wind at the launch site, unit: m/s, min: 0, max: 10}
+      - {id: airspace, type: manual, role: commander, text: Weather and airspace confirmed}
+      - {id: upload, type: action, role: pilot, action: upload_mission, text: Mission uploaded and read back}
+      - {id: go, type: signoff, role: commander, text: Mission approved for flight}
+
+  - id: links
+    name: Link checks
+    steps:
+      - {id: heartbeat, type: auto, role: pilot, text: Aircraft heartbeat received, check: connected == true}
+      - {id: primary, type: auto, role: pilot, text: Primary link loss under 2%, check: link.primary.state == "up" and link.primary.loss_pct < 2}
+      - {id: backup, type: auto, role: pilot, text: Backup link up, check: link.backup.state == "up"}
+
+  - id: payload
+    name: Payload
+    steps:
+      - {id: camera, type: manual, role: payload, text: Camera powered and recording}
+
+  - id: launch
+    name: Launch
+    gates: [arm, takeoff]
+    steps:
+      - {id: gps, type: auto, role: pilot, text: GPS 3D fix with 8 or more satellites, check: gps_fix_ok == true and satellites >= 8}
+      - {id: ekf, type: auto, role: pilot, text: Estimator healthy, check: ekf_ok == true}
+      - {id: battery, type: auto, role: pilot, text: Battery at 90% or more, check: battery_pct >= 90}
+      - {id: home, type: auto, role: pilot, text: Home position set, check: home_set == true}
+      - {id: mission, type: auto, role: pilot, text: Mission on the aircraft matches the plan, check: mission.verified == true}
+      - {id: clear, type: manual, role: pilot, text: Launch area clear of people}
+
+  - id: mission
+    name: Mission
+    steps:
+      - {id: airborne, type: auto, role: pilot, text: Aircraft airborne, check: in_air == true}
+      - {id: flying, type: auto, role: pilot, text: Flying the mission, check: mode == "mission"}
+
+  - id: recovery
+    name: Recovery
+    steps:
+      - {id: landed, type: auto, role: pilot, text: Landed and disarmed, check: on_ground == true and armed == false}
+      - {id: safe, type: manual, role: pilot, text: Battery disconnected, aircraft safe}
+
+  - id: postflight
+    name: Post-flight
+    steps:
+      - {id: resting_voltage, type: value, role: pilot, text: Battery resting voltage, unit: V, min: 14.0, max: 16.8}
+      - {id: damage, type: manual, role: pilot, text: Damage and anomalies noted}
+      - {id: crew, type: signoff, role: commander, text: Crew sign-off}

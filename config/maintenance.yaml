@@ -1,0 +1,17 @@
+# Maintenance rules (DP-03), set by Skywin's maintenance staff.
+#
+# Aircraft items count flight hours (take-off to landing, from mission records) since the item
+# was last marked done in the fleet view. A due item puts the aircraft in "Check required".
+# Batteries count cycles: one per flight flown with that battery number (pre-flight step
+# "battery_id").
+
+aircraft:
+  - {id: airframe_inspection, text: Airframe inspection, every_hours: 25}
+  - {id: motors, text: Motor inspection, every_hours: 50}
+  - {id: propellers, text: Propeller replacement, every_hours: 100}
+
+batteries:
+  max_cycles: 200
+
+# FlightLens verdicts that mark the aircraft "Check required" until reviewed.
+check_on_verdicts: [problem]

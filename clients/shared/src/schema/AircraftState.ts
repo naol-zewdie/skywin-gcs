@@ -4,7 +4,10 @@ import type { FlightMode } from "./FlightMode";
 import type { Freshness } from "./Freshness";
 import type { Home } from "./Home";
 import type { LandedState } from "./LandedState";
+import type { MissionStatus } from "./MissionStatus";
+import type { RunState } from "./RunState";
 import type { SensorHealth } from "./SensorHealth";
+import type { WhatNext } from "./WhatNext";
 
 export type AircraftState = { system_id: number, name: string, connected: boolean, autopilot: string, vehicle_type: string, heartbeat: Freshness, mode: FlightMode | null, armed: boolean | null, system_status: string | null, landed: LandedState | null, position: Freshness, lat: number | null, lon: number | null, alt_amsl_m: number | null, alt_rel_m: number | null, heading_deg: number | null, vn_ms: number | null, ve_ms: number | null, vd_ms: number | null, attitude: Freshness, roll_deg: number | null, pitch_deg: number | null, yaw_deg: number | null, hud: Freshness, airspeed_ms: number | null, groundspeed_ms: number | null, climb_ms: number | null, throttle_pct: number | null, battery: Freshness, battery_v: number | null, battery_a: number | null, battery_pct: number | null, cell_spread_v: number | null, gps: Freshness, gps_fix: string | null, gps_fix_ok: boolean | null, satellites: number | null, hdop: number | null, health: Freshness, sensors: Array<SensorHealth>, home: Home | null, distance_home_m: number | null, 
 /**
@@ -18,4 +21,28 @@ track: Array<[number, number]>,
 /**
  * Aircraft boot time of the newest position (recorded next to UTC for FlightLens).
  */
-time_boot_ms: number | null, };
+time_boot_ms: number | null, 
+/**
+ * Mission planned for / loaded on this aircraft.
+ */
+mission: MissionStatus | null, 
+/**
+ * The guided procedure in progress for this aircraft.
+ */
+run: RunState | null, 
+/**
+ * PX4 version reported by the autopilot ("1.14.3"), if known.
+ */
+autopilot_version: string | null, 
+/**
+ * What PX4 will do if a failsafe triggers now (UI-02).
+ */
+what_next: Array<WhatNext>, 
+/**
+ * Battery use measured over the last minutes in the air, %/min.
+ */
+battery_rate_pct_min: number | null, 
+/**
+ * Camera trigger count since the last arm (CAMERA_TRIGGER).
+ */
+camera_triggers: number | null, };

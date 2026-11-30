@@ -1,0 +1,40 @@
+# PX4 failsafe parameters used by the what-next engine (UI-02).
+#
+# Parameter names and value meanings change between PX4 versions, so each mapping states the
+# versions it applies to. An aircraft whose PX4 version is outside every mapping gets
+# "unknown" outcomes; the engine never guesses.
+#
+# Values below follow the PX4 parameter reference for v1.13 to v1.15. Before relying on this
+# mapping, verify it in SITL against Skywin's own PX4 build (plan section 17): trigger each
+# failsafe and compare what PX4 does with what this panel predicted.
+
+id: px4-v1
+version_min: "1.13.0"
+version_max: "1.15.99"
+
+params:
+  link_loss_action:
+    name: NAV_DLL_ACT
+    values: {0: none, 1: hold, 2: return, 3: land, 5: terminate, 6: disarm}
+  link_loss_timeout_s: {name: COM_DL_LOSS_T}
+  rc_loss_action:
+    name: NAV_RCL_ACT
+    values: {0: none, 1: hold, 2: return, 3: land, 5: terminate, 6: disarm}
+  rc_loss_timeout_s: {name: COM_RC_LOSS_T}
+  low_battery_action:
+    name: COM_LOW_BAT_ACT
+    values: {0: warning, 2: land, 3: return_then_land}
+  battery_low_fraction: {name: BAT_LOW_THR}
+  battery_critical_fraction: {name: BAT_CRIT_THR}
+  battery_emergency_fraction: {name: BAT_EMERGEN_THR}
+  return_alt_m: {name: RTL_RETURN_ALT}
+  # Closer than this to home, RTL does not climb: it descends and lands at home.
+  return_min_dist_m: {name: RTL_MIN_DIST}
+  cruise_speed_ms: {name: MPC_XY_CRUISE}
+  climb_speed_ms: {name: MPC_Z_VEL_MAX_UP}
+  descent_speed_ms: {name: MPC_LAND_SPEED}
+  geofence_action:
+    name: GF_ACTION
+    values: {0: none, 1: warning, 2: hold, 3: return, 4: terminate, 5: land}
+  geofence_max_hor_m: {name: GF_MAX_HOR_DIST}
+  geofence_max_ver_m: {name: GF_MAX_VER_DIST}

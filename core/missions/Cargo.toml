@@ -1,0 +1,15 @@
+[package]
+name = "skywin-missions"
+description = "Mission templates, validation, and MAVLink mission upload with read-back"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+skywin-links.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+tokio.workspace = true
+getrandom = "0.2"
+hex = "0.4"

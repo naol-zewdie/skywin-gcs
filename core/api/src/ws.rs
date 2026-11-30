@@ -248,6 +248,10 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             let s = current.expect("checked");
             let (app, out) = (app.clone(), out.clone());
             tokio::spawn(async move {
+                if let Some(r) = crate::ops::confirm(&app, &s, &token, reason.clone()).await {
+                    app.record_event("confirm", json!({ "user": s.username, "station": s.station, "reply": r }));
+                    return reply(&out, id, r);
+                }
                 let o = app.commands.confirm(&requester(&s), &token, reason).await;
                 app.record_event("confirm", json!({ "user": s.username, "station": s.station, "reply": o.reply }));
                 for n in o.notices {
@@ -259,7 +263,28 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
 
         ClientMsg::Cancel { token, .. } => {
             let s = current.expect("checked");
-            reply(out, id, app.commands.cancel(&requester(&s), &token));
+            let r = crate::ops::cancel(app, &s, &token).unwrap_or_else(|| app.commands.cancel(&requester(&s), &token));
+            reply(out, id, r);
+        }
+
+        m @ (ClientMsg::ListTemplates { .. }
+        | ClientMsg::PlanMission { .. }
+        | ClientMsg::UploadMission { .. }
+        | ClientMsg::StartProcedure { .. }
+        | ClientMsg::CompleteStep { .. }
+        | ClientMsg::OverrideStep { .. }
+        | ClientMsg::CloseRecord { .. }
+        | ClientMsg::ListRecords { .. }
+        | ClientMsg::GetRecord { .. }
+        | ClientMsg::GetFleet { .. }
+        | ClientMsg::MaintenanceDone { .. }
+        | ClientMsg::SetInMaintenance { .. }) => {
+            let s = current.expect("checked");
+            let (app, out) = (app.clone(), out.clone());
+            tokio::spawn(async move {
+                let r = crate::ops::handle(&app, &s, m).await;
+                reply(&out, id, r);
+            });
         }
 
         ClientMsg::AckAlert { alert_id, .. } => {

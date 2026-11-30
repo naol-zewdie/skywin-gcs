@@ -1,0 +1,11 @@
+[package]
+name = "skywin-procedures"
+description = "Guided procedures: YAML definitions, automatic checks, overrides, launch gates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true

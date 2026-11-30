@@ -4,6 +4,7 @@
 //! attach over a WebSocket. A crashed client never affects the aircraft link (NF-04).
 
 pub mod config;
+mod ops;
 mod ws;
 
 use anyhow::Context;
@@ -13,11 +14,16 @@ use skywin_alerts::AlertEngine;
 use skywin_auth::{Sessions, UserStore};
 use skywin_commands::authority::Authority;
 use skywin_commands::policy::Tiers;
-use skywin_commands::{Ack, CommandService, Notice};
+use skywin_commands::{Ack, CommandHooks, CommandService, Notice, Requester};
 use skywin_links::LinkManager;
-use skywin_proto::api::{ServerMsg, Snapshot};
+use skywin_missions::Missions;
+use skywin_procedures::{ProcedureDef, Run};
+use skywin_proto::api::{AircraftState, CommandOutcome, FlightCommand, LandedState, ServerMsg, Snapshot};
+use skywin_proto::MavMessage;
+use skywin_records::Records;
 use skywin_recorder::{Actor, AuditLog, SessionRecorder};
 use skywin_vehicle::{VehicleEvent, VehicleStore};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,12 +41,32 @@ pub struct App {
     pub sessions: Mutex<Sessions>,
     /// Open connections per session token. Authority enters its grace period only when the
     /// last connection of the holding session closes (a session may have several tabs).
-    pub connections: Mutex<std::collections::HashMap<String, usize>>,
+    pub connections: Mutex<HashMap<String, usize>>,
     /// Latest snapshot, serialised once and shared by every client.
     pub snapshot: watch::Sender<Arc<str>>,
     pub alert_list: watch::Sender<Arc<str>>,
     pub notices: broadcast::Sender<Notice>,
     recorder: Mutex<Option<SessionRecorder>>,
+
+    // Phase 2
+    pub missions: Mutex<Missions>,
+    pub procedures: Vec<ProcedureDef>,
+    /// The guided procedure per aircraft (kept after closing until the next one starts).
+    pub runs: Mutex<HashMap<u8, Run>>,
+    pub records: Arc<Mutex<Records>>,
+
+    // Phase 3
+    /// Versioned PX4 parameter mappings (what-next engine).
+    pub px4_maps: Vec<skywin_whatnext::Mapping>,
+    pub maintenance: skywin_records::fleet::Rules,
+    /// Mission-protocol messages from aircraft, for upload and read-back.
+    pub mission_tx: broadcast::Sender<(u8, MavMessage)>,
+    /// One mission transfer at a time per aircraft.
+    pub mission_locks: Mutex<HashMap<u8, Arc<tokio::sync::Mutex<()>>>>,
+    /// Confirmations for mission/procedure actions (flight commands keep their own).
+    pub pending: Mutex<HashMap<String, ops::Pending>>,
+    /// Alerts already written into a record: (record, alert id, count).
+    recorded_alerts: Mutex<HashSet<(String, u32, u32)>>,
 }
 
 impl App {
@@ -61,11 +87,19 @@ impl App {
             let a = self.alerts.lock().unwrap();
             (a.alerts(), a.log())
         };
+        // Alerts raised during an open procedure go into its mission record.
+        {
+            let runs = self.runs.lock().unwrap();
+            let mut seen = self.recorded_alerts.lock().unwrap();
+            for a in alerts.iter().filter(|a| a.level <= 3) {
+                let Some(run) = a.aircraft.and_then(|id| runs.get(&id)).filter(|r| !r.closed) else { continue };
+                if seen.insert((run.record_id.clone(), a.id, a.count)) {
+                    let level = ["", "Critical", "Warning", "Caution"][a.level as usize];
+                    let _ = self.records.lock().unwrap().event(&run.record_id, a.last_utc_ms, "alert", &format!("{level}: {}", a.title));
+                }
+            }
+        }
         let msg = serde_json::to_string(&ServerMsg::Alerts { alerts, log }).expect("serialisable");
-        self.snapshot_alerts_send(msg);
-    }
-
-    fn snapshot_alerts_send(&self, msg: String) {
         self.alert_list.send_replace(msg.into());
     }
 
@@ -92,6 +126,66 @@ impl App {
     pub fn session_dir(&self) -> Option<std::path::PathBuf> {
         self.recorder.lock().unwrap().as_ref().map(|r| r.dir.clone())
     }
+
+    /// Start this record's own flight log (frames from one aircraft while the record is open).
+    pub fn start_flight_log(&self, record: &str, aircraft: u8) {
+        let path = self.cfg.data_dir.join("records").join(format!("{record}.tlog"));
+        let started = self.recorder.lock().unwrap().as_mut().map(|r| r.start_flight_log(record, aircraft, &path));
+        if let Some(Err(e)) = started {
+            tracing::warn!(error = %e, record, "flight log not started");
+        }
+    }
+
+    /// Finish the record's flight log and queue it for FlightLens (DP-02).
+    pub fn queue_flight_log(&self, record: &str) {
+        let log = self.recorder.lock().unwrap().as_mut().and_then(|r| r.finish_flight_log(record));
+        if let Some(l) = log {
+            let path = l.path.display().to_string();
+            if let Err(e) = self.records.lock().unwrap().enqueue_log(record, &path, &l.sha256, l.size) {
+                tracing::warn!(error = %e, record, "flight log not queued");
+            }
+        }
+    }
+
+    /// Current state of one aircraft, with mission and procedure filled in.
+    pub fn aircraft_state(&self, id: u8) -> Option<AircraftState> {
+        let now = Instant::now();
+        let mut a = self.vehicles.lock().unwrap().snapshot(now).into_iter().find(|a| a.system_id == id)?;
+        a.mission = self.missions.lock().unwrap().status(id).cloned();
+        Some(a)
+    }
+
+    /// Write a step change to the open record (errors are logged, never fatal to flying).
+    pub fn save_step(&self, record: &str, step: &skywin_proto::api::StepState) {
+        if let Err(e) = self.records.lock().unwrap().save_step(record, step) {
+            tracing::warn!(error = %e, record, step = %step.id, "record step not saved");
+        }
+    }
+}
+
+impl CommandHooks for App {
+    fn gate(&self, aircraft: u8, command: &FlightCommand) -> Result<(), String> {
+        let runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return Ok(()) };
+        let Some(a) = self.aircraft_state(aircraft) else { return Ok(()) };
+        let vars = skywin_procedures::vars_from(&a, &self.links.status());
+        run.gate(command.name(), &vars)
+    }
+
+    fn result(&self, aircraft: u8, who: &Requester, command: &FlightCommand, outcome: CommandOutcome, detail: &str) {
+        let runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return };
+        let text = format!(
+            "{} at {}: {} — {} ({detail})",
+            who.username,
+            who.station,
+            command.name().replace('_', " "),
+            format!("{outcome:?}").to_lowercase()
+        );
+        let records = self.records.lock().unwrap();
+        let _ = records.event(&run.record_id, skywin_proto::time::utc_ms(), "command", &text);
+        let _ = records.add_crew(&run.record_id, &format!("{} ({}) at {}", who.username, who.actor().roles, who.station));
+    }
 }
 
 /// A running core.
@@ -104,6 +198,11 @@ pub struct Core {
 pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     std::fs::create_dir_all(&cfg.data_dir).with_context(|| format!("create {}", cfg.data_dir.display()))?;
     let tiers = Tiers::load(&cfg.tiers_file).map_err(anyhow::Error::msg)?;
+    let templates = skywin_missions::load_templates(&cfg.templates_dir).map_err(anyhow::Error::msg)?;
+    let procedures = skywin_procedures::load_procedures(&cfg.procedures_dir).map_err(anyhow::Error::msg)?;
+    let records = Arc::new(Mutex::new(Records::open(&cfg.data_dir.join("records.db")).map_err(anyhow::Error::msg)?));
+    let px4_maps = skywin_whatnext::load_mappings(&cfg.px4_params_dir).map_err(anyhow::Error::msg)?;
+    let maintenance = skywin_records::fleet::load_rules(&cfg.maintenance_file).map_err(anyhow::Error::msg)?;
     let audit = Arc::new(Mutex::new(AuditLog::open(&cfg.audit_path()).context("audit log")?));
     let (links, mut inbound) = LinkManager::start(cfg.links.clone(), cfg.link_timings.clone(), cfg.maintenance_mode);
     let vehicles = Arc::new(Mutex::new(VehicleStore::new(cfg.stale_after.clone(), cfg.aircraft_names.clone())));
@@ -117,8 +216,10 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     let (snapshot, _) = watch::channel::<Arc<str>>(Arc::from(""));
     let (alert_list, _) = watch::channel::<Arc<str>>(Arc::from(""));
     let (notices, _) = broadcast::channel(64);
+    let (mission_tx, _) = broadcast::channel(256);
     let app = Arc::new(App {
         alerts: Mutex::new(AlertEngine::new(cfg.alerts.clone())),
+        missions: Mutex::new(Missions::new(templates, cfg.mission_limits.clone())),
         cfg,
         links,
         vehicles,
@@ -127,20 +228,48 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         commands,
         users: Mutex::new(users),
         sessions: Mutex::new(Sessions::default()),
-        connections: Mutex::new(std::collections::HashMap::new()),
+        connections: Mutex::new(HashMap::new()),
         snapshot,
         alert_list,
         notices,
         recorder: Mutex::new(recorder),
+        procedures,
+        runs: Mutex::new(HashMap::new()),
+        records: records.clone(),
+        px4_maps,
+        maintenance,
+        mission_tx,
+        mission_locks: Mutex::new(HashMap::new()),
+        pending: Mutex::new(HashMap::new()),
+        recorded_alerts: Mutex::new(HashSet::new()),
     });
+    let hooks: std::sync::Weak<dyn CommandHooks> = Arc::downgrade(&app) as std::sync::Weak<dyn CommandHooks>;
+    app.commands.set_hooks(hooks);
     app.audit(
         "core_start",
         &Actor::system(),
         None,
         json!({ "station": app.cfg.station_name, "links": app.cfg.links.iter().map(|l| &l.name).collect::<Vec<_>>(),
-                "maintenance_mode": app.cfg.maintenance_mode }),
+                "maintenance_mode": app.cfg.maintenance_mode,
+                "procedures": app.procedures.iter().map(|p| format!("{} v{}", p.id, p.version)).collect::<Vec<_>>() }),
     );
     app.publish_alerts();
+
+    // Sync agent: queued flight logs to FlightLens, verdicts back into records (DP-02).
+    tokio::spawn(skywin_sync::Agent::new(records, app.cfg.flightlens.clone()).run());
+
+    // Parameter reader: the failsafe parameters and PX4 version the what-next engine needs.
+    // These are read-only queries; they never change anything on the aircraft.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(Duration::from_secs(3));
+            loop {
+                iv.tick().await;
+                request_params(&app);
+            }
+        });
+    }
 
     // Frame loop: every received aircraft frame.
     {
@@ -148,8 +277,9 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         tokio::spawn(async move {
             while let Some(inb) = inbound.recv().await {
                 if let Some(r) = app.recorder.lock().unwrap().as_mut() {
-                    r.frame(skywin_proto::time::utc_us(), &inb.frame.raw);
+                    r.frame(skywin_proto::time::utc_us(), inb.frame.system_id, &inb.frame.raw);
                 }
+                route_mission(&app, &inb.frame);
                 let events = app.vehicles.lock().unwrap().apply(&inb);
                 if events.is_empty() {
                     continue;
@@ -159,6 +289,17 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
                     if let VehicleEvent::CommandAck { system_id, command, result } = ev {
                         app.commands.publish_ack(Ack { system_id: *system_id, command: *command, result: *result });
                         continue;
+                    }
+                    if let VehicleEvent::LandedChanged { system_id, state } = ev {
+                        let runs = app.runs.lock().unwrap();
+                        if let Some(run) = runs.get(system_id).filter(|r| !r.closed) {
+                            let records = app.records.lock().unwrap();
+                            let _ = match state {
+                                LandedState::InAir => records.set_takeoff(&run.record_id, now),
+                                LandedState::OnGround => records.set_landing(&run.record_id, now),
+                                _ => Ok(()),
+                            };
+                        }
                     }
                     let name = app.vehicles.lock().unwrap().name(event_system(ev));
                     app.alerts.lock().unwrap().on_event(now, ev, &name);
@@ -171,7 +312,7 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         });
     }
 
-    // State loop: snapshots at 10 Hz, alert evaluation, authority grace periods.
+    // State loop: snapshots at 10 Hz, alert evaluation, procedures, authority grace periods.
     {
         let app = app.clone();
         tokio::spawn(async move {
@@ -203,6 +344,67 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     });
     tracing::info!(%addr, station = %app.cfg.station_name, "skywin core listening");
     Ok(Core { addr, app })
+}
+
+#[allow(deprecated)] // PX4 may still use MISSION_REQUEST.
+fn route_mission(app: &App, f: &skywin_proto::codec::Frame) {
+    let Some(m) = &f.msg else { return };
+    match m {
+        MavMessage::MISSION_CURRENT(c) => app.missions.lock().unwrap().set_current(f.system_id, c.seq),
+        MavMessage::MISSION_COUNT(_)
+        | MavMessage::MISSION_ITEM_INT(_)
+        | MavMessage::MISSION_REQUEST_INT(_)
+        | MavMessage::MISSION_REQUEST(_)
+        | MavMessage::MISSION_ACK(_) => {
+            let _ = app.mission_tx.send((f.system_id, m.clone()));
+        }
+        _ => {}
+    }
+}
+
+fn request_params(app: &App) {
+    use skywin_proto::mavlink::dialects::common::*;
+    let wanted: Vec<String> = {
+        let mut w: Vec<String> = app.px4_maps.iter().flat_map(|m| m.param_names()).collect();
+        w.sort();
+        w.dedup();
+        w
+    };
+    let now = Instant::now();
+    let todo: Vec<(u8, bool, Vec<String>)> = {
+        let store = app.vehicles.lock().unwrap();
+        store
+            .snapshot(now)
+            .iter()
+            .filter(|a| a.connected)
+            .filter_map(|a| {
+                let v = store.get(a.system_id)?;
+                let missing: Vec<String> = wanted.iter().filter(|n| !v.params.contains_key(*n)).cloned().collect();
+                Some((a.system_id, v.flight_sw_version.is_none(), missing))
+            })
+            .collect()
+    };
+    for (sys, need_version, missing) in todo {
+        if need_version {
+            let m = MavMessage::COMMAND_LONG(COMMAND_LONG_DATA {
+                param1: 148.0, // AUTOPILOT_VERSION
+                command: MavCmd::MAV_CMD_REQUEST_MESSAGE,
+                target_system: sys,
+                target_component: 1,
+                ..Default::default()
+            });
+            app.links.send_to(sys, &m);
+        }
+        for name in missing {
+            let m = MavMessage::PARAM_REQUEST_READ(PARAM_REQUEST_READ_DATA {
+                param_index: -1,
+                target_system: sys,
+                target_component: 1,
+                param_id: name.as_str().into(),
+            });
+            app.links.send_to(sys, &m);
+        }
+    }
 }
 
 fn event_system(ev: &VehicleEvent) -> u8 {
@@ -243,9 +445,33 @@ fn state_tick(app: &App) {
     let mut aircraft = app.vehicles.lock().unwrap().snapshot(now);
     {
         let auth = app.authority.lock().unwrap();
+        let missions = app.missions.lock().unwrap();
         for a in &mut aircraft {
             a.active_link = app.links.active_link(a.system_id);
             a.authority = auth.status(a.system_id, now);
+            a.mission = missions.status_with_progress(a);
+        }
+    }
+    // What happens next, from the aircraft's own failsafe parameters (UI-02).
+    {
+        let store = app.vehicles.lock().unwrap();
+        for a in &mut aircraft {
+            if let Some(v) = store.get(a.system_id) {
+                a.what_next = skywin_whatnext::evaluate(&app.px4_maps, a.autopilot_version.as_deref(), &v.params, a);
+            }
+        }
+    }
+    // Automatic procedure checks, from the same state the operator sees.
+    {
+        let mut runs = app.runs.lock().unwrap();
+        for a in &mut aircraft {
+            if let Some(run) = runs.get_mut(&a.system_id) {
+                let vars = skywin_procedures::vars_from(a, &links);
+                for step in run.evaluate(&vars, utc) {
+                    app.save_step(&run.record_id, &step);
+                }
+                a.run = Some(run.state());
+            }
         }
     }
     {

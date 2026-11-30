@@ -1,8 +1,8 @@
 # Simulation demo: builds everything, creates demo accounts, starts the simulated PX4
 # aircraft and the core, and serves the pilot station at http://127.0.0.1:8710.
 #
-# Demo accounts (simulation only, never on a real station): pilot, payload, commander,
-# observer, all with the password "skywin-demo".
+# Demo accounts (simulation only, never on a real station): lead (pilot + payload +
+# commander), pilot, payload, commander and observer, all with the password "skywin-demo".
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -16,9 +16,8 @@ if (-not (Test-Path "clients\pilot\dist\index.html")) {
   npm --prefix clients run build
 }
 
-if (-not (Test-Path "data\users.yaml")) {
-  "skywin-demo" | & ".\target\debug\skywin-core.exe" users seed-demo
-}
+# Adds any missing demo accounts; existing ones are left alone.
+"skywin-demo" | & ".\target\debug\skywin-core.exe" users seed-demo
 
 # Two simulated radios: 14550 (primary "radio") and 14551 (backup "starlink").
 $sim = Start-Process -FilePath ".\target\debug\px4sim.exe" -ArgumentList "--link", "127.0.0.1:14550", "--link", "127.0.0.1:14551" -PassThru -WindowStyle Hidden

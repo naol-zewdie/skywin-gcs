@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core/proto", "core/links", "core/vehicle", "core/auth", "core/recorder", "core/alerts", "core/commands", "core/api", "sim/px4sim", "sim/linkfault"]
+members = ["core/proto", "core/links", "core/vehicle", "core/auth", "core/recorder", "core/alerts", "core/commands", "core/missions", "core/procedures", "core/records", "core/whatnext", "core/sync", "core/api", "sim/px4sim", "sim/linkfault"]
 
 [workspace.package]
 version = "0.1.0"
@@ -25,6 +25,11 @@ skywin-commands = { path = "core/commands" }
 skywin-alerts = { path = "core/alerts" }
 skywin-recorder = { path = "core/recorder" }
 skywin-auth = { path = "core/auth" }
+skywin-missions = { path = "core/missions" }
+skywin-procedures = { path = "core/procedures" }
+skywin-records = { path = "core/records" }
+skywin-whatnext = { path = "core/whatnext" }
+skywin-sync = { path = "core/sync" }
 
 [profile.dev.package."*"]
 opt-level = 1

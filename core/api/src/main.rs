@@ -119,6 +119,8 @@ async fn main() -> anyhow::Result<()> {
                         ("payload", "Demo Payload Operator", vec![Role::Payload]),
                         ("commander", "Demo Commander", vec![Role::Commander]),
                         ("observer", "Demo Observer", vec![Role::Observer]),
+                        // A small crew where one person holds several roles (section 2).
+                        ("lead", "Demo Crew Lead", vec![Role::Pilot, Role::Payload, Role::Commander]),
                     ] {
                         match store.add(u, n, r, &pw) {
                             Ok(()) => println!("added {u}"),

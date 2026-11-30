@@ -143,12 +143,30 @@ pub fn verify(path: &Path) -> Result<(String, u64), RecordError> {
     Ok((prev, n))
 }
 
-/// Records one run of the core: raw telemetry and events.
+/// A per-flight tlog: the frames of one aircraft while its mission record is open.
+struct Tap {
+    system_id: u8,
+    path: PathBuf,
+    out: BufWriter<File>,
+    hash: Sha256,
+    size: u64,
+}
+
+/// A finished flight log, ready to queue for FlightLens.
+#[derive(Debug, Clone)]
+pub struct FlightLog {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// Records one run of the core: raw telemetry and events, plus one tlog per open record.
 pub struct SessionRecorder {
     pub dir: PathBuf,
     tlog: BufWriter<File>,
     events: BufWriter<File>,
     frames: u64,
+    taps: std::collections::HashMap<String, Tap>,
 }
 
 impl SessionRecorder {
@@ -162,15 +180,44 @@ impl SessionRecorder {
         std::fs::create_dir_all(&dir).map_err(io(&dir))?;
         let tlog = File::create(dir.join("telemetry.tlog")).map_err(io(&dir))?;
         let events = File::create(dir.join("events.jsonl")).map_err(io(&dir))?;
-        let mut r = Self { dir, tlog: BufWriter::new(tlog), events: BufWriter::new(events), frames: 0 };
+        let mut r = Self { dir, tlog: BufWriter::new(tlog), events: BufWriter::new(events), frames: 0, taps: Default::default() };
         r.event("session_start", serde_json::json!({ "core_version": skywin_proto::CORE_VERSION }));
         Ok(r)
     }
 
-    pub fn frame(&mut self, utc_us: u64, raw: &[u8]) {
-        let _ = self.tlog.write_all(&utc_us.to_be_bytes());
+    pub fn frame(&mut self, utc_us: u64, system_id: u8, raw: &[u8]) {
+        let stamp = utc_us.to_be_bytes();
+        let _ = self.tlog.write_all(&stamp);
         let _ = self.tlog.write_all(raw);
         self.frames += 1;
+        for t in self.taps.values_mut().filter(|t| t.system_id == system_id) {
+            for chunk in [&stamp[..], raw] {
+                if t.out.write_all(chunk).is_ok() {
+                    t.hash.update(chunk);
+                    t.size += chunk.len() as u64;
+                }
+            }
+        }
+    }
+
+    /// Start a flight log for one record (frames from `system_id` only).
+    pub fn start_flight_log(&mut self, record: &str, system_id: u8, path: &Path) -> Result<(), RecordError> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| RecordError::Io(dir.into(), e))?;
+        }
+        let f = File::create(path).map_err(|e| RecordError::Io(path.into(), e))?;
+        self.taps.insert(
+            record.to_string(),
+            Tap { system_id, path: path.into(), out: BufWriter::new(f), hash: Sha256::new(), size: 0 },
+        );
+        Ok(())
+    }
+
+    /// Finish a record's flight log; `None` if none was started.
+    pub fn finish_flight_log(&mut self, record: &str) -> Option<FlightLog> {
+        let mut t = self.taps.remove(record)?;
+        let _ = t.out.flush();
+        Some(FlightLog { path: t.path, sha256: hex::encode(t.hash.finalize()), size: t.size })
     }
 
     pub fn event(&mut self, kind: &str, data: serde_json::Value) {
@@ -181,6 +228,9 @@ impl SessionRecorder {
     pub fn flush(&mut self) {
         let _ = self.tlog.flush();
         let _ = self.events.flush();
+        for t in self.taps.values_mut() {
+            let _ = t.out.flush();
+        }
     }
 
     pub fn frames(&self) -> u64 {
@@ -278,12 +328,33 @@ mod tests {
         {
             let mut r = SessionRecorder::start(&root).unwrap();
             dir = r.dir.clone();
-            r.frame(0x0102030405060708, &[0xFD, 1, 2]);
+            r.frame(0x0102030405060708, 1, &[0xFD, 1, 2]);
         }
         let bytes = std::fs::read(dir.join("telemetry.tlog")).unwrap();
         assert_eq!(bytes, vec![1, 2, 3, 4, 5, 6, 7, 8, 0xFD, 1, 2]);
         let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
         assert!(events.contains("session_start") && events.contains("session_end"));
+    }
+
+    #[test]
+    fn flight_log_keeps_one_aircraft_and_its_hash() {
+        let root = tmp("tap");
+        let mut r = SessionRecorder::start(&root).unwrap();
+        let p = root.join("records").join("R1.tlog");
+        r.frame(1, 1, &[0xFD, 0]);
+        r.start_flight_log("R1", 1, &p).unwrap();
+        r.frame(2, 1, &[0xFD, 1]);
+        r.frame(3, 2, &[0xFD, 2]); // another aircraft
+        r.frame(4, 1, &[0xFD, 3]);
+        let log = r.finish_flight_log("R1").unwrap();
+        r.frame(5, 1, &[0xFD, 4]); // after closing
+        let bytes = std::fs::read(&p).unwrap();
+        assert_eq!(bytes.len(), 20);
+        assert_eq!(log.size, 20);
+        assert_eq!(log.sha256, hex::encode(Sha256::digest(&bytes)));
+        assert_eq!(&bytes[8..10], &[0xFD, 1]);
+        assert_eq!(&bytes[18..20], &[0xFD, 3]);
+        assert!(r.finish_flight_log("R1").is_none());
     }
 
     #[test]

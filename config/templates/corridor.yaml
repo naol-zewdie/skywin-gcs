@@ -1,0 +1,11 @@
+# Corridor inspection: follow a drawn line (road, pipeline, power line) once, then return.
+id: corridor
+name: Corridor inspection
+mission_type: corridor
+version: 1
+description: Follows a line such as a road or pipeline, then returns home.
+draw: line
+min_points: 2
+params:
+  - {key: altitude_m, label: Altitude above home, unit: m, default: 50, min: 20, max: 120, step: 5}
+  - {key: speed_ms, label: Ground speed, unit: m/s, default: 6, min: 3, max: 18, step: 1}

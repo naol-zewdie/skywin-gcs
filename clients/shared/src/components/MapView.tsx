@@ -6,9 +6,20 @@ import { useEffect, useRef, useState } from "react";
 import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecification } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { AircraftState } from "../schema/AircraftState";
+import type { MissionItem } from "../schema/MissionItem";
 import { Icon } from "./Icon";
 
 const RINGS_M = [100, 250, 500, 1000];
+
+/** Points the operator is drawing for a mission (cyan: operator-set values). */
+export interface Drawing {
+  /** "area" closes the shape; "points" and "line" stay open. */
+  shape: string;
+  points: [number, number][];
+  /** Clicks add points; otherwise the drawing is only shown. */
+  active: boolean;
+  onAdd: (p: [number, number]) => void;
+}
 
 function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || "#888";
@@ -40,12 +51,23 @@ function style(): StyleSpecification {
       },
       rings: { type: "geojson", data: empty },
       track: { type: "geojson", data: empty },
+      route: { type: "geojson", data: empty },
+      coverage: { type: "geojson", data: empty },
+      draft: { type: "geojson", data: empty },
     },
     layers: [
       { id: "bg", type: "background", paint: { "background-color": css("--map-bg") } },
       // Hidden by default: tiles are only requested once the layer is visible.
       { id: "osm", type: "raster", source: "osm", layout: { visibility: "none" }, paint: { "raster-opacity": 0.9 } },
       { id: "rings", type: "line", source: "rings", paint: { "line-color": css("--map-grid"), "line-width": 1, "line-dasharray": [3, 3] } },
+      // Survey coverage: the swath of each completed line, shaded in route colour.
+      { id: "coverage", type: "fill", source: "coverage", paint: { "fill-color": css("--route"), "fill-opacity": 0.14 } },
+      // Planned route: dashed magenta (flown track is solid magenta).
+      { id: "route", type: "line", source: "route", filter: ["==", "$type", "LineString"], paint: { "line-color": css("--route"), "line-width": 2, "line-dasharray": [2, 2], "line-opacity": 0.8 } },
+      { id: "route-points", type: "circle", source: "route", filter: ["==", "$type", "Point"], paint: { "circle-radius": 3.5, "circle-color": css("--surface"), "circle-stroke-color": css("--route"), "circle-stroke-width": 2 } },
+      { id: "draft-fill", type: "fill", source: "draft", filter: ["==", "$type", "Polygon"], paint: { "fill-color": css("--selected"), "fill-opacity": 0.12 } },
+      { id: "draft-line", type: "line", source: "draft", filter: ["any", ["==", "$type", "LineString"], ["==", "$type", "Polygon"]], paint: { "line-color": css("--selected"), "line-width": 2 } },
+      { id: "draft-points", type: "circle", source: "draft", filter: ["==", "$type", "Point"], paint: { "circle-radius": 5, "circle-color": css("--selected"), "circle-stroke-color": css("--surface"), "circle-stroke-width": 2 } },
       { id: "track", type: "line", source: "track", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": css("--route"), "line-width": 2.5, "line-opacity": 0.9 } },
     ],
   };
@@ -67,7 +89,56 @@ function homeEl(): HTMLDivElement {
   return el;
 }
 
-export function MapView({ a, theme }: { a: AircraftState | null; theme: string }) {
+type Feature = GeoJSON.Feature;
+
+function routeFeatures(items: MissionItem[] | null, home: [number, number] | null): Feature[] {
+  if (!items || items.length === 0) return [];
+  const nav = items.filter((i) => i.kind === "waypoint" || i.kind === "land").map((i) => [i.lon, i.lat]);
+  const line = home ? [[home[1], home[0]], ...nav, [home[1], home[0]]] : nav;
+  return [
+    { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: line } },
+    ...nav.map((c): Feature => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: c } })),
+  ];
+}
+
+/** Rectangles of width `swath` around each completed survey line (waypoint pairs). */
+function coverageFeatures(items: MissionItem[] | null, lines: number[], swath: number | null): Feature[] {
+  if (!items || !swath || lines.length === 0) return [];
+  const wps = items.filter((i) => i.kind === "waypoint");
+  return lines.flatMap((l): Feature[] => {
+    const a = wps[2 * l];
+    const b = wps[2 * l + 1];
+    if (!a || !b) return [];
+    const k = 111_320;
+    const cos = Math.cos((a.lat * Math.PI) / 180);
+    const dx = (b.lon - a.lon) * k * cos;
+    const dy = (b.lat - a.lat) * k;
+    const len = Math.hypot(dx, dy) || 1;
+    // Unit normal, scaled to half the swath, back in degrees.
+    const nx = ((-dy / len) * swath) / 2;
+    const ny = ((dx / len) * swath) / 2;
+    const off = (p: MissionItem, s: number): [number, number] => [p.lon + (s * nx) / (k * cos), p.lat + (s * ny) / k];
+    const ring = [off(a, 1), off(b, 1), off(b, -1), off(a, -1), off(a, 1)];
+    return [{ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [ring] } }];
+  });
+}
+
+function draftFeatures(d: Drawing | null): Feature[] {
+  if (!d || d.points.length === 0) return [];
+  const coords = d.points.map(([lat, lon]) => [lon, lat]);
+  const shape: Feature[] =
+    d.shape === "area" && coords.length >= 3
+      ? [{ type: "Feature", properties: {}, geometry: { type: "Polygon", coordinates: [[...coords, coords[0]]] } }]
+      : coords.length >= 2
+        ? [{ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: coords } }]
+        : [];
+  return [...shape, ...coords.map((c): Feature => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: c } }))];
+}
+
+export function MapView({ a, theme, route, drawing }: { a: AircraftState | null; theme: string; route?: MissionItem[] | null; drawing?: Drawing | null }) {
+  const covered = a?.mission?.progress?.lines_covered ?? [];
+  const swath = a?.mission?.swath_m ?? null;
+  const coverageKey = covered.join(",");
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<MlMap | null>(null);
   const plane = useRef<maplibregl.Marker | null>(null);
@@ -76,6 +147,9 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
   const [follow, setFollow] = useState(true);
   const [ready, setReady] = useState(false);
   const centred = useRef(false);
+  // The click handler reads the latest drawing without re-binding.
+  const drawRef = useRef<Drawing | null>(null);
+  drawRef.current = drawing ?? null;
 
   useEffect(() => {
     if (!box.current) return;
@@ -91,6 +165,9 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.on("load", () => setReady(true));
     m.on("dragstart", () => setFollow(false));
+    m.on("click", (e) => {
+      if (drawRef.current?.active) drawRef.current.onAdd([e.lngLat.lat, e.lngLat.lng]);
+    });
     map.current = m;
     return () => m.remove();
   }, []);
@@ -104,6 +181,14 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
       m.setPaintProperty("bg", "background-color", css("--map-bg"));
       m.setPaintProperty("rings", "line-color", css("--map-grid"));
       m.setPaintProperty("track", "line-color", css("--route"));
+      m.setPaintProperty("route", "line-color", css("--route"));
+      m.setPaintProperty("coverage", "fill-color", css("--route"));
+      m.setPaintProperty("route-points", "circle-stroke-color", css("--route"));
+      m.setPaintProperty("route-points", "circle-color", css("--surface"));
+      m.setPaintProperty("draft-fill", "fill-color", css("--selected"));
+      m.setPaintProperty("draft-line", "line-color", css("--selected"));
+      m.setPaintProperty("draft-points", "circle-color", css("--selected"));
+      m.setPaintProperty("draft-points", "circle-stroke-color", css("--surface"));
       m.setLayoutProperty("osm", "visibility", online ? "visible" : "none");
     });
   }, [theme, online, ready]);
@@ -142,6 +227,26 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
     }
   }, [a, ready, follow]);
 
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !ready) return;
+    const home: [number, number] | null = a?.home ? [a.home.lat, a.home.lon] : null;
+    (m.getSource("route") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: routeFeatures(route ?? null, home) });
+    (m.getSource("coverage") as GeoJSONSource | undefined)?.setData({
+      type: "FeatureCollection",
+      features: coverageFeatures(a?.mission?.items ?? null, covered, swath),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route, ready, a?.home?.lat, a?.home?.lon, coverageKey, swath]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !ready) return;
+    (m.getSource("draft") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: draftFeatures(drawing ?? null) });
+    m.getCanvas().style.cursor = drawing?.active ? "crosshair" : "";
+    if (drawing?.active) setFollow(false);
+  }, [drawing, ready]);
+
   return (
     <div className="map-wrap">
       <div ref={box} className="map" />
@@ -158,6 +263,11 @@ export function MapView({ a, theme }: { a: AircraftState | null; theme: string }
           <Icon name="layers" size={16} /> Online map
         </button>
       </div>
+      {drawing?.active && (
+        <div className="map-hint" role="status">
+          {drawing.shape === "area" ? "Click the map to add the corners of the area" : drawing.shape === "line" ? "Click the map along the corridor" : "Click the map to add points to visit"}
+        </div>
+      )}
       {a?.position.stale && (
         <div className="map-stale" role="status">
           <Icon name="alert" size={16} />

@@ -1,0 +1,11 @@
+[package]
+name = "skywin-whatnext"
+description = "What happens next: failsafe outcomes from PX4 parameters (UI-02)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true

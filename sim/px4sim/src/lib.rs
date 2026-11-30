@@ -23,8 +23,6 @@ pub struct SimConfig {
     pub home_alt_amsl: f32,
     /// Speed-up factor for battery drain (1.0 = realistic).
     pub battery_drain: f32,
-    /// PX4 COM_DL_LOSS_T: GCS heartbeat loss before the link-loss failsafe.
-    pub gcs_loss_s: f32,
 }
 
 impl Default for SimConfig {
@@ -37,7 +35,6 @@ impl Default for SimConfig {
             home_lon: 38.7578,
             home_alt_amsl: 2355.0,
             battery_drain: 1.0,
-            gcs_loss_s: 10.0,
         }
     }
 }
@@ -52,15 +49,53 @@ pub struct Faults {
     pub link_down: Vec<bool>,
     /// Do not answer COMMAND_LONG at all (ACK timeout tests).
     pub ignore_commands: bool,
+    /// Report a wrong altitude for one item on read-back (verification tests).
+    pub corrupt_readback: bool,
 }
 
-const RTL_ALT: f32 = 30.0;
-const CRUISE: f32 = 8.0;
-const CLIMB: f32 = 2.5;
-const DESCENT: f32 = 1.2;
 const CAPACITY_MAH: f32 = 5000.0;
-const LOW_BATT: f32 = 20.0;
-const CRIT_BATT: f32 = 12.0;
+/// Nominal cruise for the current model (the flown speed comes from MPC_XY_CRUISE).
+const NOMINAL_CRUISE: f32 = 8.0;
+
+/// The simulator's PX4 parameters: (value, integer?). Its failsafes and speeds follow these,
+/// so the core's what-next predictions can be checked against what the "aircraft" then does.
+pub fn default_params() -> std::collections::BTreeMap<String, (f32, bool)> {
+    [
+        ("NAV_DLL_ACT", 2.0, true),
+        ("COM_DL_LOSS_T", 10.0, true),
+        ("NAV_RCL_ACT", 2.0, true),
+        ("COM_RC_LOSS_T", 0.5, false),
+        ("COM_LOW_BAT_ACT", 3.0, true),
+        ("BAT_LOW_THR", 0.20, false),
+        ("BAT_CRIT_THR", 0.12, false),
+        ("BAT_EMERGEN_THR", 0.06, false),
+        ("RTL_RETURN_ALT", 30.0, false),
+        ("RTL_MIN_DIST", 10.0, false),
+        ("MPC_XY_CRUISE", 8.0, false),
+        ("MPC_Z_VEL_MAX_UP", 2.5, false),
+        ("MPC_LAND_SPEED", 1.2, false),
+        ("GF_ACTION", 3.0, true),
+        ("GF_MAX_HOR_DIST", 1500.0, false),
+        ("GF_MAX_VER_DIST", 120.0, false),
+    ]
+    .into_iter()
+    .map(|(k, v, i)| (k.to_string(), (v, i)))
+    .collect()
+}
+
+/// PX4 sends integer parameters bytewise in the float field.
+pub fn param_value(name: &str, v: f32, is_int: bool, index: u16, count: u16) -> MavMessage {
+    MavMessage::PARAM_VALUE(PARAM_VALUE_DATA {
+        param_value: if is_int { f32::from_bits(v as i32 as u32) } else { v },
+        param_count: count,
+        param_index: index,
+        param_id: name.into(),
+        param_type: if is_int { MavParamType::MAV_PARAM_TYPE_INT32 } else { MavParamType::MAV_PARAM_TYPE_REAL32 },
+    })
+}
+
+/// The simulator reports PX4 v1.14.3 (release).
+pub const FLIGHT_SW_VERSION: u32 = (1 << 24) | (14 << 16) | (3 << 8) | 255;
 
 #[derive(Debug, Clone)]
 pub struct VehicleSim {
@@ -88,6 +123,19 @@ pub struct VehicleSim {
     pub gcs_lost: bool,
     pub boot: Instant,
     pub statustext: Vec<(MavSeverity, String)>,
+    /// Mission stored on the vehicle.
+    pub mission: Vec<MISSION_ITEM_INT_DATA>,
+    upload: Option<Vec<Option<MISSION_ITEM_INT_DATA>>>,
+    pub mission_speed: f32,
+    home_lat: f64,
+    home_lon: f64,
+    pub params: std::collections::BTreeMap<String, (f32, bool)>,
+    send_version: bool,
+    trigger_dist: f32,
+    trigger_acc: f32,
+    pending_triggers: u32,
+    trigger_seq: u32,
+    pub geofence_breached: bool,
 }
 
 impl VehicleSim {
@@ -116,6 +164,18 @@ impl VehicleSim {
             gcs_lost: false,
             boot: Instant::now(),
             statustext: vec![],
+            mission: vec![],
+            upload: None,
+            mission_speed: NOMINAL_CRUISE,
+            home_lat: 0.0,
+            home_lon: 0.0,
+            params: default_params(),
+            send_version: false,
+            trigger_dist: 0.0,
+            trigger_acc: 0.0,
+            pending_triggers: 0,
+            trigger_seq: 0,
+            geofence_breached: false,
         }
     }
 
@@ -127,19 +187,47 @@ impl VehicleSim {
         faults.battery_pct.unwrap_or((100.0 * (1.0 - self.used_mah / CAPACITY_MAH)).clamp(0.0, 100.0))
     }
 
+    pub fn p(&self, name: &str) -> f32 {
+        self.params.get(name).map_or(0.0, |v| v.0)
+    }
+
+    /// NAV_DLL_ACT / NAV_RCL_ACT: 0 none, 1 hold, 2 return, 3 land (5 terminate, 6 disarm not simulated).
+    fn link_loss_mode(action: f32) -> Option<FlightMode> {
+        match action.round() as i32 {
+            1 => Some(FlightMode::Hold),
+            2 => Some(FlightMode::Return),
+            3 => Some(FlightMode::Land),
+            _ => None,
+        }
+    }
+
+    /// GF_ACTION: 0 none, 1 warning, 2 hold, 3 return, 5 land (4 terminate not simulated).
+    fn geofence_mode(action: f32) -> Option<FlightMode> {
+        match action.round() as i32 {
+            2 => Some(FlightMode::Hold),
+            3 => Some(FlightMode::Return),
+            5 => Some(FlightMode::Land),
+            _ => None,
+        }
+    }
+
     fn current_a(&self) -> f32 {
         if !self.armed {
             0.4
         } else if self.on_ground {
             3.0
         } else {
-            16.0 + 2.0 * (self.vn.hypot(self.ve) / CRUISE) + 3.0 * self.vu.max(0.0)
+            16.0 + 2.0 * (self.vn.hypot(self.ve) / NOMINAL_CRUISE) + 3.0 * self.vu.max(0.0)
         }
     }
 
-    /// Demo mission: a 150 m square at 30 m around home.
-    fn mission() -> [(f32, f32); 5] {
-        [(60.0, 0.0), (60.0, 150.0), (-90.0, 150.0), (-90.0, 0.0), (0.0, 0.0)]
+    /// North/east of home for a mission item position.
+    fn ne(&self, it: &MISSION_ITEM_INT_DATA) -> (f32, f32) {
+        let lat = it.x as f64 / 1e7;
+        let lon = it.y as f64 / 1e7;
+        let n = (lat - self.home_lat) * 111_320.0;
+        let e = (lon - self.home_lon) * 111_320.0 * self.home_lat.to_radians().cos();
+        (n as f32, e as f32)
     }
 
     fn step(&mut self, dt: f32, faults: &Faults, drain: f32) {
@@ -166,16 +254,43 @@ impl VehicleSim {
             return;
         }
 
-        // Failsafes (simplified PX4 behaviour).
+        let cruise = self.p("MPC_XY_CRUISE").max(1.0);
+        let climb = self.p("MPC_Z_VEL_MAX_UP").max(0.5);
+        let descent = self.p("MPC_LAND_SPEED").max(0.3);
+        let rtl_alt = self.p("RTL_RETURN_ALT");
+        let rtl_min = self.p("RTL_MIN_DIST");
+        let low = self.p("BAT_LOW_THR") * 100.0;
+        let crit = self.p("BAT_CRIT_THR") * 100.0;
+
+        // Failsafes (simplified PX4 behaviour), driven by the same parameters PX4 uses.
         let pct = self.battery_pct(faults);
         if !self.on_ground {
-            if pct <= CRIT_BATT && !self.crit_batt_acted {
+            if pct <= crit && !self.crit_batt_acted {
                 self.crit_batt_acted = true;
-                self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Critical battery level! Executing RTL");
-                self.mode = FlightMode::Return;
-            } else if pct <= LOW_BATT && !self.low_batt_warned {
+                // COM_LOW_BAT_ACT: 0 warn only, 2 land, 3 return at critical.
+                match self.p("COM_LOW_BAT_ACT").round() as i32 {
+                    2 => {
+                        self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Critical battery level! Landing");
+                        self.mode = FlightMode::Land;
+                    }
+                    3 => {
+                        self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Critical battery level! Executing RTL");
+                        self.mode = FlightMode::Return;
+                    }
+                    _ => self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Critical battery level!"),
+                }
+            } else if pct <= low && !self.low_batt_warned {
                 self.low_batt_warned = true;
                 self.say(MavSeverity::MAV_SEVERITY_WARNING, "Low battery level! Return advised");
+            }
+            // Horizontal geofence around home (GF_MAX_HOR_DIST, GF_ACTION).
+            let fence = self.p("GF_MAX_HOR_DIST");
+            if fence > 0.0 && !self.geofence_breached && self.n.hypot(self.e) > fence {
+                self.geofence_breached = true;
+                self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Geofence breached");
+                if let Some(m) = Self::geofence_mode(self.p("GF_ACTION")) {
+                    self.mode = m;
+                }
             }
         }
 
@@ -187,44 +302,79 @@ impl VehicleSim {
         };
         match self.mode {
             FlightMode::Takeoff => {
-                tu = if self.up < self.takeoff_alt - 0.3 { CLIMB.min((self.takeoff_alt - self.up) * 1.5 + 0.3) } else { 0.0 };
+                tu = if self.up < self.takeoff_alt - 0.3 { climb.min((self.takeoff_alt - self.up) * 1.5 + 0.3) } else { 0.0 };
                 if self.up >= self.takeoff_alt - 0.3 {
                     self.mode = FlightMode::Hold;
                     self.say(MavSeverity::MAV_SEVERITY_INFO, "Takeoff complete, holding");
                 }
             }
             FlightMode::Mission => {
-                let wps = Self::mission();
-                let alt_err = RTL_ALT - self.up;
-                tu = alt_err.clamp(-DESCENT, CLIMB);
-                if let Some(&(wn, we)) = wps.get(self.mission_wp) {
-                    let (a, b) = toward(wn - self.n, we - self.e, CRUISE);
-                    tn = a;
-                    te = b;
-                    if (wn - self.n).hypot(we - self.e) < 2.0 {
-                        self.say(MavSeverity::MAV_SEVERITY_INFO, format!("Reached waypoint {}", self.mission_wp + 1));
-                        self.mission_wp += 1;
-                        if self.mission_wp >= wps.len() {
-                            self.say(MavSeverity::MAV_SEVERITY_INFO, "Mission finished, loitering");
-                            self.mode = FlightMode::Hold;
-                            self.mission_wp = 0;
+                // Skip non-navigation items, applying the ones that matter here.
+                while let Some(it) = self.mission.get(self.mission_wp).cloned() {
+                    match it.command {
+                        MavCmd::MAV_CMD_DO_CHANGE_SPEED => {
+                            if it.param2 > 0.0 {
+                                self.mission_speed = it.param2;
+                            }
+                            self.mission_wp += 1;
+                        }
+                        MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST => {
+                            self.trigger_dist = it.param1.max(0.0);
+                            self.trigger_acc = 0.0;
+                            if self.trigger_dist > 0.0 && it.param3 > 0.5 {
+                                self.pending_triggers += 1; // trigger once immediately
+                            }
+                            self.mission_wp += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                match self.mission.get(self.mission_wp).cloned() {
+                    None => {
+                        self.say(MavSeverity::MAV_SEVERITY_INFO, "Mission finished, loitering");
+                        self.mode = FlightMode::Hold;
+                        self.mission_wp = 0;
+                    }
+                    Some(it) if it.command == MavCmd::MAV_CMD_NAV_TAKEOFF => {
+                        tu = if self.up < it.z - 0.3 { climb.min((it.z - self.up) * 1.5 + 0.3) } else { 0.0 };
+                        if self.up >= it.z - 0.3 {
+                            self.mission_wp += 1;
                         }
                     }
+                    Some(it) if it.command == MavCmd::MAV_CMD_NAV_WAYPOINT => {
+                        let (wn, we) = self.ne(&it);
+                        tu = (it.z - self.up).clamp(-descent, climb);
+                        let (a, b) = toward(wn - self.n, we - self.e, self.mission_speed);
+                        tn = a;
+                        te = b;
+                        if (wn - self.n).hypot(we - self.e) < 2.0 && (it.z - self.up).abs() < 1.5 {
+                            self.say(MavSeverity::MAV_SEVERITY_INFO, format!("Reached waypoint {}", self.mission_wp));
+                            self.mission_wp += 1;
+                        }
+                    }
+                    Some(it) if it.command == MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH => {
+                        self.mode = FlightMode::Return;
+                    }
+                    Some(it) if it.command == MavCmd::MAV_CMD_NAV_LAND => {
+                        self.mode = FlightMode::Land;
+                    }
+                    Some(_) => self.mission_wp += 1,
                 }
             }
             FlightMode::Return => {
                 let d = self.n.hypot(self.e);
-                if d > 1.5 && self.up < RTL_ALT - 0.5 {
-                    tu = CLIMB;
+                // Beyond RTL_MIN_DIST: climb to RTL_RETURN_ALT first. Closer: no climb.
+                if d > rtl_min && self.up < rtl_alt - 0.5 {
+                    tu = climb;
                 } else if d > 1.5 {
-                    let (a, b) = toward(-self.n, -self.e, CRUISE);
+                    let (a, b) = toward(-self.n, -self.e, cruise);
                     tn = a;
                     te = b;
                 } else {
-                    tu = -DESCENT;
+                    tu = -descent;
                 }
             }
-            FlightMode::Land => tu = -DESCENT,
+            FlightMode::Land => tu = -descent,
             _ => {}
         }
 
@@ -236,6 +386,13 @@ impl VehicleSim {
         self.vu += (tu - self.vu) * k;
         self.n += self.vn * dt;
         self.e += self.ve * dt;
+        if self.trigger_dist > 0.0 && self.mode == FlightMode::Mission {
+            self.trigger_acc += self.vn.hypot(self.ve) * dt;
+            while self.trigger_acc >= self.trigger_dist {
+                self.trigger_acc -= self.trigger_dist;
+                self.pending_triggers += 1;
+            }
+        }
         self.up += self.vu * dt;
 
         // Attitude from acceleration (small-angle), yaw along the track.
@@ -300,7 +457,7 @@ impl VehicleSim {
                         self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Preflight Fail: ekf2 not healthy");
                         return MAV_RESULT_DENIED;
                     }
-                    if self.battery_pct(faults) < LOW_BATT {
+                    if self.battery_pct(faults) < self.p("BAT_LOW_THR") * 100.0 {
                         self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Arming denied: battery too low");
                         return MAV_RESULT_DENIED;
                     }
@@ -346,10 +503,20 @@ impl VehicleSim {
                     self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Mission denied: no valid global position");
                     return MAV_RESULT_DENIED;
                 }
-                if mode == FlightMode::Mission {
+                if mode == FlightMode::Mission && self.mission.is_empty() {
+                    self.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Mission rejected: no valid mission available");
+                    return MAV_RESULT_DENIED;
+                }
+                if mode == FlightMode::Mission && self.mode != FlightMode::Mission {
                     self.mission_wp = 0;
+                    self.mission_speed = self.p("MPC_XY_CRUISE");
+                    self.trigger_dist = 0.0;
                 }
                 self.mode = mode;
+                MAV_RESULT_ACCEPTED
+            }
+            MavCmd::MAV_CMD_REQUEST_MESSAGE if (c.param1 - 148.0).abs() < 0.5 => {
+                self.send_version = true;
                 MAV_RESULT_ACCEPTED
             }
             MavCmd::MAV_CMD_DO_FLIGHTTERMINATION if c.param1 > 0.5 => {
@@ -362,6 +529,62 @@ impl VehicleSim {
                 MAV_RESULT_ACCEPTED
             }
             _ => MAV_RESULT_UNSUPPORTED,
+        }
+    }
+}
+
+impl VehicleSim {
+    /// PX4's side of the MAVLink mission protocol. Returns the replies to send.
+    fn mission_protocol(&mut self, m: &MavMessage, sys: u8, f: &Faults) -> Vec<MavMessage> {
+        let ack = |t: MavMissionResult| MavMessage::MISSION_ACK(MISSION_ACK_DATA { target_system: 255, target_component: 190, mavtype: t });
+        let request = |seq: u16| MavMessage::MISSION_REQUEST_INT(MISSION_REQUEST_INT_DATA { seq, target_system: 255, target_component: 190 });
+        match m {
+            MavMessage::MISSION_COUNT(c) if c.target_system == sys => {
+                if c.count == 0 {
+                    self.mission.clear();
+                    self.upload = None;
+                    return vec![ack(MavMissionResult::MAV_MISSION_ACCEPTED)];
+                }
+                self.upload = Some(vec![None; c.count as usize]);
+                vec![request(0)]
+            }
+            MavMessage::MISSION_ITEM_INT(it) if it.target_system == sys => {
+                let Some(buf) = self.upload.as_mut() else { return vec![] };
+                let next = buf.iter().position(|x| x.is_none()).unwrap_or(buf.len());
+                if it.seq as usize != next {
+                    return vec![request(next as u16)];
+                }
+                buf[next] = Some(it.clone());
+                if next + 1 < buf.len() {
+                    return vec![request(next as u16 + 1)];
+                }
+                let items: Vec<_> = self.upload.take().unwrap().into_iter().flatten().collect();
+                let n = items.len();
+                self.mission = items;
+                self.mission_wp = 0;
+                self.say(MavSeverity::MAV_SEVERITY_INFO, format!("Mission uploaded: {n} items"));
+                vec![ack(MavMissionResult::MAV_MISSION_ACCEPTED)]
+            }
+            MavMessage::MISSION_REQUEST_LIST(r) if r.target_system == sys => {
+                vec![MavMessage::MISSION_COUNT(MISSION_COUNT_DATA { count: self.mission.len() as u16, target_system: 255, target_component: 190 })]
+            }
+            MavMessage::MISSION_REQUEST_INT(r) if r.target_system == sys => match self.mission.get(r.seq as usize) {
+                Some(it) => {
+                    let mut it = it.clone();
+                    if f.corrupt_readback && it.command == MavCmd::MAV_CMD_NAV_WAYPOINT {
+                        it.z += 7.0;
+                    }
+                    it.target_system = 255;
+                    it.target_component = 190;
+                    vec![MavMessage::MISSION_ITEM_INT(it)]
+                }
+                None => vec![ack(MavMissionResult::MAV_MISSION_INVALID_SEQUENCE)],
+            },
+            MavMessage::MISSION_CLEAR_ALL(c) if c.target_system == sys => {
+                self.mission.clear();
+                vec![ack(MavMissionResult::MAV_MISSION_ACCEPTED)]
+            }
+            _ => vec![],
         }
     }
 }
@@ -406,7 +629,12 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
         radios.push(Radio { sock, target, enc: Encoder::new(cfg.system_id, 1) });
     }
     let faults = Arc::new(Mutex::new(Faults { link_down: vec![false; radios.len()], ..Default::default() }));
-    let vehicle = Arc::new(Mutex::new(VehicleSim::new()));
+    let vehicle = Arc::new(Mutex::new({
+        let mut v = VehicleSim::new();
+        v.home_lat = cfg.home_lat;
+        v.home_lon = cfg.home_lon;
+        v
+    }));
     let commands_received = Arc::new(Mutex::new(0u32));
     let handle = SimHandle { faults: faults.clone(), vehicle: vehicle.clone(), commands_received: commands_received.clone() };
 
@@ -442,8 +670,42 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                             let r = &mut radios[i];
                             let _ = r.sock.try_send_to(&r.enc.encode(&m), r.target);
                         }
+                        Some(m @ (MavMessage::MISSION_COUNT(_)
+                        | MavMessage::MISSION_ITEM_INT(_)
+                        | MavMessage::MISSION_REQUEST_LIST(_)
+                        | MavMessage::MISSION_REQUEST_INT(_)
+                        | MavMessage::MISSION_CLEAR_ALL(_))) => {
+                            let replies = vehicle.lock().unwrap().mission_protocol(&m, cfg.system_id, &f);
+                            let r = &mut radios[i];
+                            for reply in replies {
+                                let _ = r.sock.try_send_to(&r.enc.encode(&reply), r.target);
+                            }
+                        }
+                        Some(MavMessage::PARAM_REQUEST_READ(rq)) if rq.target_system == cfg.system_id => {
+                            let v = vehicle.lock().unwrap();
+                            let name = rq.param_id.to_str().unwrap_or("").trim_end_matches('\0').to_string();
+                            let count = v.params.len() as u16;
+                            if let Some((idx, (_, (val, int)))) = v.params.iter().enumerate().find(|(_, (k, _))| **k == name) {
+                                let m = param_value(&name, *val, *int, idx as u16, count);
+                                let r = &mut radios[i];
+                                let _ = r.sock.try_send_to(&r.enc.encode(&m), r.target);
+                            }
+                        }
+                        Some(MavMessage::PARAM_REQUEST_LIST(rq)) if rq.target_system == cfg.system_id => {
+                            let v = vehicle.lock().unwrap();
+                            let count = v.params.len() as u16;
+                            for (idx, (name, (val, int))) in v.params.iter().enumerate() {
+                                let m = param_value(name, *val, *int, idx as u16, count);
+                                let r = &mut radios[i];
+                                let _ = r.sock.try_send_to(&r.enc.encode(&m), r.target);
+                            }
+                        }
                         Some(MavMessage::COMMAND_LONG(c)) if c.target_system == cfg.system_id => {
-                            *commands_received.lock().unwrap() += 1;
+                            // Counts commands that act on the aircraft; information requests
+                            // (MAV_CMD_REQUEST_MESSAGE) change nothing and are not counted.
+                            if c.command != MavCmd::MAV_CMD_REQUEST_MESSAGE {
+                                *commands_received.lock().unwrap() += 1;
+                            }
                             if f.ignore_commands {
                                 continue;
                             }
@@ -461,11 +723,15 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
             let msgs = {
                 let mut v = vehicle.lock().unwrap();
                 v.step(dt, &f, cfg.battery_drain);
-                if v.armed && !v.on_ground && !v.gcs_lost && last_gcs_hb.elapsed().as_secs_f32() > cfg.gcs_loss_s {
+                let loss_t = v.p("COM_DL_LOSS_T");
+                if v.armed && !v.on_ground && !v.gcs_lost && last_gcs_hb.elapsed().as_secs_f32() > loss_t {
                     v.gcs_lost = true;
                     v.say(MavSeverity::MAV_SEVERITY_CRITICAL, "Connection to ground station lost");
-                    v.say(MavSeverity::MAV_SEVERITY_WARNING, "Failsafe activated: RTL");
-                    v.mode = FlightMode::Return;
+                    // NAV_DLL_ACT: 0 none, 1 hold, 2 return, 3 land.
+                    if let Some(m) = VehicleSim::link_loss_mode(v.p("NAV_DLL_ACT")) {
+                        v.say(MavSeverity::MAV_SEVERITY_WARNING, format!("Failsafe activated: {m:?}"));
+                        v.mode = m;
+                    }
                 }
                 telemetry(&mut v, &cfg, &f, tick)
             };
@@ -489,6 +755,16 @@ fn telemetry(v: &mut VehicleSim, cfg: &SimConfig, f: &Faults, tick: u64) -> Vec<
     let boot_ms = v.boot.elapsed().as_millis() as u32;
     for (sev, text) in v.statustext.drain(..) {
         out.push(MavMessage::STATUSTEXT(STATUSTEXT_DATA { severity: sev, text: text.as_str().into() }));
+    }
+    if std::mem::take(&mut v.send_version) {
+        out.push(MavMessage::AUTOPILOT_VERSION(AUTOPILOT_VERSION_DATA { flight_sw_version: FLIGHT_SW_VERSION, ..Default::default() }));
+    }
+    for _ in 0..std::mem::take(&mut v.pending_triggers) {
+        v.trigger_seq += 1;
+        out.push(MavMessage::CAMERA_TRIGGER(CAMERA_TRIGGER_DATA { time_usec: boot_ms as u64 * 1000, seq: v.trigger_seq }));
+    }
+    if every(1) && !v.mission.is_empty() {
+        out.push(MavMessage::MISSION_CURRENT(MISSION_CURRENT_DATA { seq: v.mission_wp.min(v.mission.len().saturating_sub(1)) as u16 }));
     }
     if every(1) {
         let (main, sub) = px4::encode(v.mode).unwrap_or((px4::main_mode::TERMINATION, 0));
