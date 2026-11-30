@@ -1,7 +1,7 @@
 //! Flight command -> MAVLink COMMAND_LONG for PX4 (the same commands QGroundControl's PX4
 //! plugin sends). Mode changes use MAV_CMD_DO_SET_MODE with PX4 custom modes.
 
-use skywin_proto::api::{FlightCommand, FlightMode};
+use skywin_proto::api::{FlightCommand, FlightMode, PayloadCommand};
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::px4;
 use skywin_vehicle::Vehicle;
@@ -62,6 +62,28 @@ pub fn to_mavlink(target: u8, cmd: &FlightCommand, v: &Vehicle) -> Result<COMMAN
             long(target, MavCmd::MAV_CMD_DO_FLIGHTTERMINATION, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
         }
     })
+}
+
+/// MAVLink camera component (MAV_COMP_ID_CAMERA); the gimbal manager runs on the autopilot.
+pub const CAMERA_COMPONENT: u8 = 100;
+
+/// Camera and gimbal commands: gimbal manager v2 and the MAVLink camera protocol.
+pub fn payload_to_mavlink(target: u8, cmd: &PayloadCommand) -> COMMAND_LONG_DATA {
+    let nan = f32::NAN;
+    let gimbal = |pitch: f32, yaw: f32| {
+        // param5 flags 0: yaw relative to the vehicle; param7 gimbal device id 0 = all.
+        long(target, MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, [pitch.clamp(-90.0, 30.0), yaw.clamp(-180.0, 180.0), nan, nan, 0.0, 0.0, 0.0])
+    };
+    let camera = |command: MavCmd, p: [f32; 7]| COMMAND_LONG_DATA { target_component: CAMERA_COMPONENT, ..long(target, command, p) };
+    match cmd {
+        PayloadCommand::Point { pitch_deg, yaw_deg } => gimbal(*pitch_deg, *yaw_deg),
+        PayloadCommand::Center => gimbal(0.0, 0.0),
+        PayloadCommand::LookDown => gimbal(-90.0, 0.0),
+        // param3 = 1: one image.
+        PayloadCommand::TakePhoto => camera(MavCmd::MAV_CMD_IMAGE_START_CAPTURE, [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+        PayloadCommand::StartRecording => camera(MavCmd::MAV_CMD_VIDEO_START_CAPTURE, [0.0; 7]),
+        PayloadCommand::StopRecording => camera(MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE, [0.0; 7]),
+    }
 }
 
 /// State rules the core applies before anything is sent.
@@ -172,6 +194,14 @@ mod tests {
         // Unknown landed state counts as airborne for disarm.
         let unknown = Vehicle::default();
         assert!(validate(&FlightCommand::Disarm, &unknown).is_err());
+    }
+
+    #[test]
+    fn payload_commands() {
+        let c = payload_to_mavlink(1, &PayloadCommand::Point { pitch_deg: -200.0, yaw_deg: 45.0 });
+        assert_eq!((c.command, c.param1, c.param2, c.target_component), (MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, -90.0, 45.0, 1));
+        let c = payload_to_mavlink(1, &PayloadCommand::TakePhoto);
+        assert_eq!((c.command, c.param3, c.target_component), (MavCmd::MAV_CMD_IMAGE_START_CAPTURE, 1.0, CAMERA_COMPONENT));
     }
 
     #[test]

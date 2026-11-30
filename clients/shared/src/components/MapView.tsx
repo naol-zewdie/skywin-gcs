@@ -7,6 +7,7 @@ import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecificat
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { AircraftState } from "../schema/AircraftState";
 import type { MissionItem } from "../schema/MissionItem";
+import type { Poi } from "../schema/Poi";
 import { Icon } from "./Icon";
 
 const RINGS_M = [100, 250, 500, 1000];
@@ -135,7 +136,35 @@ function draftFeatures(d: Drawing | null): Feature[] {
   return [...shape, ...coords.map((c): Feature => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: c } }))];
 }
 
-export function MapView({ a, theme, route, drawing }: { a: AircraftState | null; theme: string; route?: MissionItem[] | null; drawing?: Drawing | null }) {
+function poiEl(p: Poi): HTMLDivElement {
+  const el = document.createElement("div");
+  el.className = "map-poi";
+  const dot = document.createElement("span");
+  dot.className = "map-poi-dot";
+  const label = document.createElement("span");
+  label.className = "map-poi-label";
+  label.textContent = p.name;
+  el.append(dot, label);
+  el.title = `${p.name}, marked by ${p.by}`;
+  return el;
+}
+
+export function MapView({
+  a,
+  theme,
+  route,
+  drawing,
+  pois,
+  onClick,
+}: {
+  a: AircraftState | null;
+  theme: string;
+  route?: MissionItem[] | null;
+  drawing?: Drawing | null;
+  pois?: Poi[];
+  /** Map clicks when not drawing (e.g. marking a point of interest). */
+  onClick?: ((p: [number, number]) => void) | null;
+}) {
   const covered = a?.mission?.progress?.lines_covered ?? [];
   const swath = a?.mission?.swath_m ?? null;
   const coverageKey = covered.join(",");
@@ -150,6 +179,9 @@ export function MapView({ a, theme, route, drawing }: { a: AircraftState | null;
   // The click handler reads the latest drawing without re-binding.
   const drawRef = useRef<Drawing | null>(null);
   drawRef.current = drawing ?? null;
+  const clickRef = useRef<((p: [number, number]) => void) | null>(null);
+  clickRef.current = onClick ?? null;
+  const poiMarkers = useRef(new Map<number, maplibregl.Marker>());
 
   useEffect(() => {
     if (!box.current) return;
@@ -167,6 +199,7 @@ export function MapView({ a, theme, route, drawing }: { a: AircraftState | null;
     m.on("dragstart", () => setFollow(false));
     m.on("click", (e) => {
       if (drawRef.current?.active) drawRef.current.onAdd([e.lngLat.lat, e.lngLat.lng]);
+      else clickRef.current?.([e.lngLat.lat, e.lngLat.lng]);
     });
     map.current = m;
     return () => m.remove();
@@ -239,11 +272,34 @@ export function MapView({ a, theme, route, drawing }: { a: AircraftState | null;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, ready, a?.home?.lat, a?.home?.lon, coverageKey, swath]);
 
+  // Points of interest from every station.
+  const poiKey = (pois ?? []).map((p) => p.id).join(",");
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !ready) return;
+    const want = new Map((pois ?? []).map((p) => [p.id, p]));
+    for (const [id, mk] of poiMarkers.current) {
+      if (!want.has(id)) {
+        mk.remove();
+        poiMarkers.current.delete(id);
+      }
+    }
+    for (const [id, p] of want) {
+      if (!poiMarkers.current.has(id)) poiMarkers.current.set(id, new maplibregl.Marker({ element: poiEl(p), anchor: "left" }).setLngLat([p.lon, p.lat]).addTo(m));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poiKey, ready]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !ready) return;
+    m.getCanvas().style.cursor = drawing?.active || onClick ? "crosshair" : "";
+  }, [drawing?.active, onClick, ready]);
+
   useEffect(() => {
     const m = map.current;
     if (!m || !ready) return;
     (m.getSource("draft") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: draftFeatures(drawing ?? null) });
-    m.getCanvas().style.cursor = drawing?.active ? "crosshair" : "";
     if (drawing?.active) setFollow(false);
   }, [drawing, ready]);
 

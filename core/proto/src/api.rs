@@ -98,6 +98,46 @@ pub enum AuthorityAction {
     Release,
     /// Commander emergency take-over. Tier 3, reason required, holder alerted.
     TakeOver,
+    /// Ask the holder for authority. Tier 2.
+    Request,
+    /// Holder offers authority to a named station. Tier 2.
+    Offer { to_station: String },
+    /// Accept the pending request (holder) or offer (named station). Tier 2.
+    Accept,
+    /// Decline or withdraw the pending request or offer. Tier 1.
+    Decline,
+    /// Camera and gimbal authority, separate from flight authority (plan section 8).
+    ClaimPayload,
+    ReleasePayload,
+}
+
+/// Camera and gimbal commands (payload authority, payload or commander role). Tier 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum PayloadCommand {
+    /// Gimbal angles in degrees: pitch (negative = down), yaw relative to the aircraft nose.
+    Point { pitch_deg: f32, yaw_deg: f32 },
+    /// Straight ahead, level.
+    Center,
+    /// Straight down (nadir).
+    LookDown,
+    TakePhoto,
+    StartRecording,
+    StopRecording,
+}
+
+impl PayloadCommand {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Point { .. } => "gimbal_point",
+            Self::Center => "gimbal_center",
+            Self::LookDown => "gimbal_look_down",
+            Self::TakePhoto => "take_photo",
+            Self::StartRecording => "start_recording",
+            Self::StopRecording => "stop_recording",
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -108,12 +148,17 @@ pub enum AuthorityAction {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum ClientMsg {
-    Login { req_id: u32, username: String, password: String, station: String },
+    /// `max_rate_hz` caps snapshot updates for this connection (remote viewers over Starlink).
+    Login { req_id: u32, username: String, password: String, station: String, #[serde(default)] max_rate_hz: Option<f32> },
     /// Resume an existing session after a reconnect (keeps authority within the grace period).
     Resume { req_id: u32, token: String },
     Logout { req_id: u32 },
     Command { req_id: u32, aircraft: u8, command: FlightCommand },
     Authority { req_id: u32, aircraft: u8, action: AuthorityAction },
+    Payload { req_id: u32, aircraft: u8, command: PayloadCommand },
+    /// Mark a point of interest on the map (shown on every station).
+    AddPoi { req_id: u32, aircraft: u8, lat: f64, lon: f64, name: String },
+    RemovePoi { req_id: u32, id: u32 },
     /// Confirm a pending tier 2/3 request. Tier 3 requires `reason`.
     Confirm { req_id: u32, token: String, reason: Option<String> },
     Cancel { req_id: u32, token: String },
@@ -154,6 +199,9 @@ impl ClientMsg {
             | Self::Logout { req_id }
             | Self::Command { req_id, .. }
             | Self::Authority { req_id, .. }
+            | Self::Payload { req_id, .. }
+            | Self::AddPoi { req_id, .. }
+            | Self::RemovePoi { req_id, .. }
             | Self::Confirm { req_id, .. }
             | Self::Cancel { req_id, .. }
             | Self::AckAlert { req_id, .. }
@@ -270,6 +318,31 @@ pub struct Snapshot {
     pub t_utc_ms: u64,
     pub aircraft: Vec<AircraftState>,
     pub links: Vec<LinkStatus>,
+    /// Points of interest marked on any station.
+    pub pois: Vec<Poi>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct Poi {
+    pub id: u32,
+    pub aircraft: u8,
+    pub lat: f64,
+    pub lon: f64,
+    pub name: String,
+    pub by: String,
+    #[ts(type = "number")]
+    pub t_utc_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
+#[ts(export)]
+pub struct GimbalState {
+    pub pitch_deg: Option<f32>,
+    pub yaw_deg: Option<f32>,
+    pub recording: bool,
+    pub photos: u32,
+    pub freshness: Freshness,
 }
 
 /// Age in ms of a group of values. `null` = never received. Clients grey values older than
@@ -339,6 +412,9 @@ pub struct AircraftState {
     /// Link the core currently uses to send to this aircraft.
     pub active_link: Option<String>,
     pub authority: Option<AuthorityHolder>,
+    /// Camera and gimbal authority (usually the payload station).
+    pub payload_authority: Option<AuthorityHolder>,
+    pub gimbal: Option<GimbalState>,
     /// Last few positions (lat, lon) for the track line, oldest first.
     pub track: Vec<[f64; 2]>,
     /// Aircraft boot time of the newest position (recorded next to UTC for FlightLens).
@@ -395,6 +471,29 @@ pub struct AuthorityHolder {
     pub disconnected: bool,
     #[ts(type = "number | null")]
     pub grace_left_ms: Option<u64>,
+    /// A pending request or offer for this authority.
+    pub transfer: Option<AuthorityTransfer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum TransferKind {
+    /// Another station asked the holder.
+    Request,
+    /// The holder offered it to a named station.
+    Offer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct AuthorityTransfer {
+    pub kind: TransferKind,
+    pub from_station: String,
+    pub from_user: String,
+    pub to_station: Option<String>,
+    #[ts(type = "number")]
+    pub expires_in_ms: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

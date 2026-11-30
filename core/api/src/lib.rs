@@ -59,6 +59,10 @@ pub struct App {
     /// Versioned PX4 parameter mappings (what-next engine).
     pub px4_maps: Vec<skywin_whatnext::Mapping>,
     pub maintenance: skywin_records::fleet::Rules,
+
+    // Phase 4
+    /// Points of interest, shared by every station.
+    pub pois: Mutex<Vec<skywin_proto::api::Poi>>,
     /// Mission-protocol messages from aircraft, for upload and read-back.
     pub mission_tx: broadcast::Sender<(u8, MavMessage)>,
     /// One mission transfer at a time per aircraft.
@@ -238,6 +242,7 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         records: records.clone(),
         px4_maps,
         maintenance,
+        pois: Mutex::new(Vec::new()),
         mission_tx,
         mission_locks: Mutex::new(HashMap::new()),
         pending: Mutex::new(HashMap::new()),
@@ -422,6 +427,8 @@ fn state_tick(app: &App) {
     let now = Instant::now();
     let utc = skywin_proto::time::utc_ms();
 
+    // Camera authority lapses silently after the grace period (not flight-critical).
+    app.commands.payload_authority.lock().unwrap().expire(now);
     for lapsed in app.authority.lock().unwrap().expire(now) {
         let name = app.vehicles.lock().unwrap().name(lapsed.aircraft);
         app.audit(
@@ -445,10 +452,12 @@ fn state_tick(app: &App) {
     let mut aircraft = app.vehicles.lock().unwrap().snapshot(now);
     {
         let auth = app.authority.lock().unwrap();
+        let payload = app.commands.payload_authority.lock().unwrap();
         let missions = app.missions.lock().unwrap();
         for a in &mut aircraft {
             a.active_link = app.links.active_link(a.system_id);
             a.authority = auth.status(a.system_id, now);
+            a.payload_authority = payload.status(a.system_id, now);
             a.mission = missions.status_with_progress(a);
         }
     }
@@ -482,6 +491,7 @@ fn state_tick(app: &App) {
             app.publish_alerts();
         }
     }
-    let snap = ServerMsg::Snapshot { snapshot: Snapshot { t_utc_ms: utc, aircraft, links } };
+    let pois = app.pois.lock().unwrap().clone();
+    let snap = ServerMsg::Snapshot { snapshot: Snapshot { t_utc_ms: utc, aircraft, links, pois } };
     app.snapshot.send_replace(serde_json::to_string(&snap).expect("serialisable").into());
 }

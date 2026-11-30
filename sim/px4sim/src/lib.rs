@@ -136,6 +136,12 @@ pub struct VehicleSim {
     pending_triggers: u32,
     trigger_seq: u32,
     pub geofence_breached: bool,
+    /// Gimbal (degrees): current and commanded pitch/yaw.
+    pub gimbal: (f32, f32),
+    pub gimbal_target: (f32, f32),
+    pub recording: bool,
+    pending_images: u32,
+    pub images: u32,
 }
 
 impl VehicleSim {
@@ -176,6 +182,11 @@ impl VehicleSim {
             pending_triggers: 0,
             trigger_seq: 0,
             geofence_breached: false,
+            gimbal: (0.0, 0.0),
+            gimbal_target: (0.0, 0.0),
+            recording: false,
+            pending_images: 0,
+            images: 0,
         }
     }
 
@@ -231,6 +242,9 @@ impl VehicleSim {
     }
 
     fn step(&mut self, dt: f32, faults: &Faults, drain: f32) {
+        let slew = 60.0 * dt;
+        self.gimbal.0 += (self.gimbal_target.0 - self.gimbal.0).clamp(-slew, slew);
+        self.gimbal.1 += (self.gimbal_target.1 - self.gimbal.1).clamp(-slew, slew);
         self.used_mah += self.current_a() * dt * 1000.0 / 3600.0 * drain;
 
         if self.falling {
@@ -515,6 +529,27 @@ impl VehicleSim {
                 self.mode = mode;
                 MAV_RESULT_ACCEPTED
             }
+            MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW => {
+                if !c.param1.is_finite() || !c.param2.is_finite() {
+                    return MAV_RESULT_DENIED;
+                }
+                self.gimbal_target = (c.param1.clamp(-90.0, 30.0), c.param2.clamp(-180.0, 180.0));
+                MAV_RESULT_ACCEPTED
+            }
+            MavCmd::MAV_CMD_IMAGE_START_CAPTURE => {
+                self.pending_images += c.param3.max(1.0) as u32;
+                MAV_RESULT_ACCEPTED
+            }
+            MavCmd::MAV_CMD_VIDEO_START_CAPTURE => {
+                self.recording = true;
+                self.say(MavSeverity::MAV_SEVERITY_INFO, "Camera: recording started");
+                MAV_RESULT_ACCEPTED
+            }
+            MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE => {
+                self.recording = false;
+                self.say(MavSeverity::MAV_SEVERITY_INFO, "Camera: recording stopped");
+                MAV_RESULT_ACCEPTED
+            }
             MavCmd::MAV_CMD_REQUEST_MESSAGE if (c.param1 - 148.0).abs() < 0.5 => {
                 self.send_version = true;
                 MAV_RESULT_ACCEPTED
@@ -762,6 +797,31 @@ fn telemetry(v: &mut VehicleSim, cfg: &SimConfig, f: &Faults, tick: u64) -> Vec<
     for _ in 0..std::mem::take(&mut v.pending_triggers) {
         v.trigger_seq += 1;
         out.push(MavMessage::CAMERA_TRIGGER(CAMERA_TRIGGER_DATA { time_usec: boot_ms as u64 * 1000, seq: v.trigger_seq }));
+    }
+    for _ in 0..std::mem::take(&mut v.pending_images) {
+        v.images += 1;
+        out.push(MavMessage::CAMERA_IMAGE_CAPTURED(CAMERA_IMAGE_CAPTURED_DATA {
+            time_boot_ms: boot_ms,
+            image_index: v.images as i32,
+            capture_result: MavBool::MAV_BOOL_TRUE,
+            ..Default::default()
+        }));
+    }
+    if every(5) {
+        // Quaternion from pitch then yaw (gimbal frame relative to the vehicle).
+        let (hp, hy) = (v.gimbal.0.to_radians() / 2.0, v.gimbal.1.to_radians() / 2.0);
+        out.push(MavMessage::GIMBAL_DEVICE_ATTITUDE_STATUS(GIMBAL_DEVICE_ATTITUDE_STATUS_DATA {
+            time_boot_ms: boot_ms,
+            q: [hy.cos() * hp.cos(), -hy.sin() * hp.sin(), hy.cos() * hp.sin(), hy.sin() * hp.cos()],
+            ..Default::default()
+        }));
+    }
+    if every(1) {
+        out.push(MavMessage::CAMERA_CAPTURE_STATUS(CAMERA_CAPTURE_STATUS_DATA {
+            time_boot_ms: boot_ms,
+            video_status: u8::from(v.recording),
+            ..Default::default()
+        }));
     }
     if every(1) && !v.mission.is_empty() {
         out.push(MavMessage::MISSION_CURRENT(MISSION_CURRENT_DATA { seq: v.mission_wp.min(v.mission.len().saturating_sub(1)) as u16 }));

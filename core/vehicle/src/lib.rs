@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use skywin_links::Inbound;
 use skywin_proto::api::{
-    AircraftState, FlightMode, Freshness, Home, LandedState, SensorHealth,
+    AircraftState, FlightMode, Freshness, GimbalState, Home, LandedState, SensorHealth,
 };
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::{px4, MavMessage};
@@ -107,6 +107,13 @@ pub struct Vehicle {
     /// Battery samples in the air, for the consumption rate.
     battery_hist: VecDeque<(Instant, f32)>,
     pub camera_triggers: Option<u32>,
+
+    gimbal_at: Option<Instant>,
+    /// Gimbal pitch / yaw in degrees (yaw relative to the nose).
+    pub gimbal: Option<(f32, f32)>,
+    pub recording: bool,
+    /// Images reported by the camera (CAMERA_IMAGE_CAPTURED).
+    pub photos: u32,
 }
 
 /// Sensors listed in the health panel, in display order.
@@ -141,6 +148,14 @@ pub fn decode_param(value: f32, ty: MavParamType) -> f64 {
         MavParamType::MAV_PARAM_TYPE_UINT8 => bits as u8 as f64,
         _ => value as f64,
     }
+}
+
+/// Pitch and yaw (degrees) from a gimbal attitude quaternion [w, x, y, z].
+pub fn gimbal_angles(q: [f32; 4]) -> (f32, f32) {
+    let [w, x, y, z] = q;
+    let pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin();
+    let yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+    (pitch.to_degrees(), yaw.to_degrees())
 }
 
 /// "1.14.3" from AUTOPILOT_VERSION.flight_sw_version.
@@ -348,6 +363,16 @@ impl Vehicle {
             MavMessage::AUTOPILOT_VERSION(av) if component_id == 1 => {
                 self.flight_sw_version = Some(av.flight_sw_version);
             }
+            MavMessage::GIMBAL_DEVICE_ATTITUDE_STATUS(g) => {
+                self.gimbal_at = Some(now);
+                self.gimbal = Some(gimbal_angles(g.q));
+            }
+            MavMessage::CAMERA_CAPTURE_STATUS(c) => {
+                self.recording = c.video_status == 1;
+            }
+            MavMessage::CAMERA_IMAGE_CAPTURED(_) => {
+                self.photos += 1;
+            }
             MavMessage::CAMERA_TRIGGER(_) => {
                 self.camera_triggers = Some(self.camera_triggers.unwrap_or(0) + 1);
             }
@@ -435,6 +460,14 @@ impl Vehicle {
             what_next: vec![],
             battery_rate_pct_min: self.battery_rate_pct_min(),
             camera_triggers: self.camera_triggers,
+            payload_authority: None,
+            gimbal: self.gimbal_at.map(|_| GimbalState {
+                pitch_deg: self.gimbal.map(|g| g.0),
+                yaw_deg: self.gimbal.map(|g| g.1),
+                recording: self.recording,
+                photos: self.photos,
+                freshness: age(self.gimbal_at, now, stale.attitude_ms * 2),
+            }),
         }
     }
 }
@@ -597,6 +630,16 @@ mod tests {
         assert!(!v.airborne());
         v.landed = Some(LandedState::InAir);
         assert!(v.airborne());
+    }
+
+    #[test]
+    fn gimbal_quaternion_to_angles() {
+        // Pitch -30 deg (nose down) then yaw 45 deg.
+        let (hp, hy) = ((-30f32).to_radians() / 2.0, 45f32.to_radians() / 2.0);
+        // q = q_yaw * q_pitch
+        let q = [hy.cos() * hp.cos(), -hy.sin() * hp.sin(), hy.cos() * hp.sin(), hy.sin() * hp.cos()];
+        let (p, y) = gimbal_angles(q);
+        assert!((p + 30.0).abs() < 0.1 && (y - 45.0).abs() < 0.1, "{p} {y}");
     }
 
     #[test]

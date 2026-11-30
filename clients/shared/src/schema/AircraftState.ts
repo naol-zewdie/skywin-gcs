@@ -2,6 +2,7 @@
 import type { AuthorityHolder } from "./AuthorityHolder";
 import type { FlightMode } from "./FlightMode";
 import type { Freshness } from "./Freshness";
+import type { GimbalState } from "./GimbalState";
 import type { Home } from "./Home";
 import type { LandedState } from "./LandedState";
 import type { MissionStatus } from "./MissionStatus";
@@ -14,6 +15,10 @@ export type AircraftState = { system_id: number, name: string, connected: boolea
  * Link the core currently uses to send to this aircraft.
  */
 active_link: string | null, authority: AuthorityHolder | null, 
+/**
+ * Camera and gimbal authority (usually the payload station).
+ */
+payload_authority: AuthorityHolder | null, gimbal: GimbalState | null, 
 /**
  * Last few positions (lat, lon) for the track line, oldest first.
  */

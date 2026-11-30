@@ -17,7 +17,7 @@ use authority::Authority;
 use policy::{allowed, Action, Tiers};
 use serde_json::json;
 use skywin_links::LinkManager;
-use skywin_proto::api::{AuthorityAction, CommandOutcome, ConfirmRequest, FlightCommand, Reply, Role};
+use skywin_proto::api::{AuthorityAction, CommandOutcome, ConfirmRequest, FlightCommand, PayloadCommand, Reply, Role};
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::MavMessage;
 use skywin_recorder::{Actor, AuditLog};
@@ -68,6 +68,8 @@ impl Requester {
 pub enum NoticeTarget {
     Session(String),
     Role(Role),
+    /// Every session logged in at this station.
+    Station(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +125,8 @@ impl Default for AckPolicy {
 pub struct CommandService {
     pub vehicles: Arc<Mutex<VehicleStore>>,
     pub authority: Arc<Mutex<Authority>>,
+    /// Camera and gimbal authority, separate from flight authority.
+    pub payload_authority: Arc<Mutex<Authority>>,
     pub audit: Arc<Mutex<AuditLog>>,
     links: LinkManager,
     tiers: Tiers,
@@ -164,8 +168,10 @@ impl CommandService {
         tiers: Tiers,
     ) -> Self {
         let (acks, _) = broadcast::channel(256);
+        let grace = authority.lock().unwrap().grace;
         Self {
             vehicles,
+            payload_authority: Arc::new(Mutex::new(Authority::new(grace))),
             authority,
             audit,
             links,
@@ -226,6 +232,7 @@ impl CommandService {
         let action = match req {
             Request::Command(c) => policy::action_for(c),
             Request::Authority(AuthorityAction::TakeOver) => Action::TakeOver,
+            Request::Authority(AuthorityAction::ClaimPayload | AuthorityAction::ReleasePayload) => Action::Payload,
             Request::Authority(_) => Action::ClaimOrRelease,
         };
         if !allowed(&who.roles, action) {
@@ -288,6 +295,30 @@ impl CommandService {
         let (effect, warning) = match &action {
             AuthorityAction::Claim => (format!("Take command authority for {name}."), None),
             AuthorityAction::Release => (format!("Release command authority for {name}."), None),
+            AuthorityAction::Request => {
+                let holder = self.authority.lock().unwrap().holder(aircraft).cloned();
+                (
+                    format!(
+                        "Ask {} to hand command authority for {name} to this station.",
+                        holder.map_or("the holder".into(), |h| format!("{} at {}", h.username, h.station))
+                    ),
+                    None,
+                )
+            }
+            AuthorityAction::Offer { to_station } => (format!("Offer command authority for {name} to station {to_station}. You keep it until they accept."), None),
+            AuthorityAction::Accept => {
+                let t = self.authority.lock().unwrap().transfer(aircraft).cloned();
+                match t {
+                    Some(t) if t.kind == skywin_proto::api::TransferKind::Request => {
+                        (format!("Hand command authority for {name} to {} at {}. This station can no longer command it.", t.from_user, t.from_station), None)
+                    }
+                    Some(t) => (format!("Take command authority for {name} from {} at {}. This station will fly it.", t.from_user, t.from_station), None),
+                    None => (format!("Accept the pending transfer for {name}."), None),
+                }
+            }
+            AuthorityAction::Decline | AuthorityAction::ClaimPayload | AuthorityAction::ReleasePayload => {
+                (format!("{} for {name}.", policy::authority_name(&action).replace('_', " ")), None)
+            }
             AuthorityAction::TakeOver => {
                 let holder = self.authority.lock().unwrap().holder(aircraft).cloned();
                 (
@@ -399,12 +430,16 @@ impl CommandService {
         let airborne = self.vehicle(aircraft).is_none_or(|(v, _, _)| v.airborne());
         let name = self.vehicles.lock().unwrap().name(aircraft);
         let mut notices = vec![];
+        if let AuthorityAction::Request | AuthorityAction::Offer { .. } | AuthorityAction::Accept | AuthorityAction::Decline | AuthorityAction::ClaimPayload | AuthorityAction::ReleasePayload = action {
+            return self.transfer_authority(who, aircraft, action, tier, &name);
+        }
         let res = {
             let mut a = self.authority.lock().unwrap();
             match &action {
                 AuthorityAction::Claim => a.claim(aircraft, &who.station, &who.username, &who.session).map(|_| None),
                 AuthorityAction::Release => a.release(aircraft, &who.station, &who.username, airborne).map(|_| None),
                 AuthorityAction::TakeOver => Ok(a.take_over(aircraft, &who.station, &who.username, &who.session)),
+                _ => unreachable!("handled above"),
             }
         };
         let (reply, ok, previous) = match res {
@@ -424,6 +459,7 @@ impl CommandService {
                 let detail = match &action {
                     AuthorityAction::Claim | AuthorityAction::TakeOver => format!("{} holds command authority for {name}", who.station),
                     AuthorityAction::Release => format!("command authority for {name} released"),
+                    _ => String::new(),
                 };
                 (Reply::Ok { detail: Some(detail) }, true, prev.map(|h| format!("{} at {}", h.username, h.station)))
             }
@@ -437,6 +473,148 @@ impl CommandService {
                     "detail": match &reply { Reply::Ok { detail } => detail.clone(), Reply::Error { message, .. } => Some(message.clone()), _ => None } }),
         );
         Outcome { reply, notices }
+    }
+
+    /// Requests, offers and their answers, and the payload authority.
+    fn transfer_authority(&self, who: &Requester, aircraft: u8, action: AuthorityAction, tier: u8, name: &str) -> Outcome {
+        use skywin_proto::api::TransferKind;
+        let mut notices = vec![];
+        let res: Result<String, String> = match &action {
+            AuthorityAction::Request => {
+                let r = self.authority.lock().unwrap().request(aircraft, &who.station, &who.username, &who.session);
+                r.map(|_| {
+                    if let Some(h) = self.authority.lock().unwrap().holder(aircraft) {
+                        notices.push(Notice {
+                            target: NoticeTarget::Session(h.session.clone()),
+                            level: 2,
+                            text: format!("{} at {} asks for command authority of {name}. Accept or decline on the Fly tab.", who.username, who.station),
+                        });
+                    }
+                    format!("asked for command authority of {name}")
+                })
+                .map_err(|e| e.to_string())
+            }
+            AuthorityAction::Offer { to_station } => {
+                let r = self.authority.lock().unwrap().offer(aircraft, &who.station, &who.username, &who.session, to_station);
+                r.map(|_| {
+                    notices.push(Notice {
+                        target: NoticeTarget::Station(to_station.clone()),
+                        level: 2,
+                        text: format!("{} at {} offers you command authority of {name}. Accept or decline on the Fly tab.", who.username, who.station),
+                    });
+                    format!("offered command authority of {name} to {to_station}")
+                })
+                .map_err(|e| e.to_string())
+            }
+            AuthorityAction::Accept => {
+                let kind = self.authority.lock().unwrap().transfer(aircraft).map(|t| t.kind);
+                let r = self.authority.lock().unwrap().accept(aircraft, &who.station, &who.username, &who.session);
+                r.map(|(prev, next)| {
+                    // Tell the other side.
+                    let other = if kind == Some(TransferKind::Request) { next.session.clone() } else { prev.session.clone() };
+                    notices.push(Notice {
+                        target: NoticeTarget::Session(other),
+                        level: 2,
+                        text: format!("Command authority of {name} moved from {} to {} at {}.", prev.station, next.username, next.station),
+                    });
+                    format!("{} at {} now holds command authority of {name}", next.username, next.station)
+                })
+                .map_err(|e| e.to_string())
+            }
+            AuthorityAction::Decline => {
+                let r = self.authority.lock().unwrap().decline(aircraft, &who.station, &who.username);
+                r.map(|t| {
+                    if t.from_session != who.session {
+                        notices.push(Notice {
+                            target: NoticeTarget::Session(t.from_session.clone()),
+                            level: 3,
+                            text: format!("{} at {} declined the authority transfer for {name}.", who.username, who.station),
+                        });
+                    }
+                    "transfer declined".into()
+                })
+                .map_err(|e| e.to_string())
+            }
+            AuthorityAction::ClaimPayload => {
+                let mut p = self.payload_authority.lock().unwrap();
+                // The commander may always take the payload; it is not flight-critical.
+                let prev = if who.roles.contains(&Role::Commander) {
+                    p.take_over(aircraft, &who.station, &who.username, &who.session)
+                } else {
+                    match p.claim(aircraft, &who.station, &who.username, &who.session) {
+                        Ok(()) => None,
+                        Err(e) => return Outcome { reply: Reply::Error { code: "authority".into(), message: e.to_string().replace("command authority", "camera authority") }, notices },
+                    }
+                };
+                if let Some(h) = prev {
+                    notices.push(Notice {
+                        target: NoticeTarget::Session(h.session),
+                        level: 2,
+                        text: format!("{} at {} took camera control of {name}.", who.username, who.station),
+                    });
+                }
+                Ok(format!("{} controls the camera of {name}", who.station))
+            }
+            AuthorityAction::ReleasePayload => self
+                .payload_authority
+                .lock()
+                .unwrap()
+                .release(aircraft, &who.station, &who.username, false)
+                .map(|_| format!("camera control of {name} released"))
+                .map_err(|e| e.to_string().replace("command authority", "camera authority")),
+            _ => unreachable!("only transfer and payload actions"),
+        };
+        let ok = res.is_ok();
+        let reply = match res {
+            Ok(d) => Reply::Ok { detail: Some(d) },
+            Err(m) => Reply::Error { code: "authority".into(), message: m },
+        };
+        self.audit(
+            "authority",
+            who,
+            aircraft,
+            json!({ "request": policy::authority_name(&action), "params": action, "tier": tier, "ok": ok,
+                    "detail": match &reply { Reply::Ok { detail } => detail.clone(), Reply::Error { message, .. } => Some(message.clone()), _ => None } }),
+        );
+        Outcome { reply, notices }
+    }
+
+    /// Camera and gimbal commands: payload role, payload authority, tier 1, acknowledged.
+    pub async fn payload(&self, who: &Requester, aircraft: u8, cmd: PayloadCommand) -> Outcome {
+        let refuse = |outcome: CommandOutcome, detail: String| {
+            self.audit("payload", who, aircraft, json!({ "request": cmd.name(), "params": cmd, "result": outcome, "detail": detail }));
+            Outcome::from(result(outcome, detail))
+        };
+        if !allowed(&who.roles, Action::Payload) {
+            return refuse(CommandOutcome::NotPermitted, format!("your role ({}) may not control the camera", who.actor().roles));
+        }
+        let Some((_, connected, name)) = self.vehicle(aircraft) else {
+            return refuse(CommandOutcome::NotConnected, "aircraft not known".into());
+        };
+        if !connected {
+            return refuse(CommandOutcome::NotConnected, format!("{name} is not connected"));
+        }
+        if !self.payload_authority.lock().unwrap().holds(aircraft, &who.station, &who.username) {
+            let holder = self.payload_authority.lock().unwrap().holder(aircraft).cloned();
+            return refuse(
+                CommandOutcome::NoAuthority,
+                match holder {
+                    Some(h) => format!("camera control of {name} is held by {} at {}", h.username, h.station),
+                    None => format!("take camera control of {name} first"),
+                },
+            );
+        }
+        let data = mavmap::payload_to_mavlink(aircraft, &cmd);
+        let lock = self.inflight.lock().unwrap().entry(aircraft).or_default().clone();
+        let _guard = lock.lock().await;
+        let (outcome, detail, link, attempts) = self.send_and_wait(aircraft, data).await;
+        self.audit(
+            "payload",
+            who,
+            aircraft,
+            json!({ "request": cmd.name(), "params": cmd, "tier": 1, "result": outcome, "detail": detail, "link": link, "attempts": attempts }),
+        );
+        result(outcome, detail).into()
     }
 
     async fn execute(&self, who: &Requester, aircraft: u8, cmd: FlightCommand, tier: u8, reason: Option<String>) -> Outcome {

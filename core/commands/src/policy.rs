@@ -13,6 +13,8 @@ pub enum Action {
     ClaimOrRelease,
     /// Plan missions, run procedures (pilot drafts, commander approves via sign-off steps).
     Plan,
+    /// Camera and gimbal control, and payload authority.
+    Payload,
     TakeOver,
     AckAlert,
 }
@@ -22,6 +24,7 @@ pub fn allowed(roles: &[Role], action: Action) -> bool {
     roles.iter().any(|r| match action {
         Action::Fly | Action::Dangerous | Action::ClaimOrRelease | Action::Plan => matches!(r, Role::Pilot | Role::Commander),
         Action::TakeOver => *r == Role::Commander,
+        Action::Payload => matches!(r, Role::Payload | Role::Commander),
         Action::AckAlert => matches!(r, Role::Pilot | Role::Payload | Role::Commander),
     })
 }
@@ -56,7 +59,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "arm", "disarm", "takeoff", "land", "return_to_launch", "hold", "start_mission", "set_mode",
     "force_disarm", "flight_termination",
 ];
-pub const AUTHORITY_NAMES: &[&str] = &["claim", "release", "take_over"];
+pub const AUTHORITY_NAMES: &[&str] = &["claim", "release", "take_over", "request", "offer", "accept", "decline", "claim_payload", "release_payload"];
 /// These can never be configured below tier 3.
 const ALWAYS_TIER3: &[&str] = &["force_disarm", "flight_termination", "take_over"];
 
@@ -65,6 +68,12 @@ pub fn authority_name(a: &AuthorityAction) -> &'static str {
         AuthorityAction::Claim => "claim",
         AuthorityAction::Release => "release",
         AuthorityAction::TakeOver => "take_over",
+        AuthorityAction::Request => "request",
+        AuthorityAction::Offer { .. } => "offer",
+        AuthorityAction::Accept => "accept",
+        AuthorityAction::Decline => "decline",
+        AuthorityAction::ClaimPayload => "claim_payload",
+        AuthorityAction::ReleasePayload => "release_payload",
     }
 }
 
@@ -150,5 +159,7 @@ mod tests {
         assert!(allowed(&[Payload], Action::AckAlert));
         assert!(!allowed(&[Observer], Action::AckAlert));
         assert!(allowed(&[Payload, Pilot], Action::Fly), "roles add up");
+        assert!(allowed(&[Payload], Action::Payload) && allowed(&[Commander], Action::Payload));
+        assert!(!allowed(&[Pilot], Action::Payload), "pilots do not fight the payload operator for the gimbal");
     }
 }

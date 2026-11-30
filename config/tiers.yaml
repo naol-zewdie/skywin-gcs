@@ -25,3 +25,11 @@ authority:
   claim: 1
   release: 1
   take_over: 3
+  # Request and handover need a confirmation on both sides (plan section 8).
+  request: 2
+  offer: 2
+  accept: 2
+  decline: 1
+  # Camera and gimbal authority (separate from flight authority).
+  claim_payload: 1
+  release_payload: 1

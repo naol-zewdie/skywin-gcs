@@ -27,6 +27,7 @@
 .btn:disabled { color: var(--text-3); background: var(--surface-2); border-color: var(--border); }
 .btn.primary { background: var(--ink); border-color: var(--ink); color: var(--ink-text); }
 .btn.primary:hover:not(:disabled) { background: var(--ink); opacity: 0.88; }
+.btn.primary:disabled { color: var(--text-3); background: var(--surface-2); border-color: var(--border); }
 .btn.danger { color: var(--crit); border-color: var(--crit); }
 .btn.danger:hover:not(:disabled) { background: var(--crit-bg); }
 .btn.ghost { border-color: transparent; background: transparent; color: inherit; }
@@ -256,3 +257,8 @@
 .maplibregl-ctrl-group button + button { border-top-color: var(--border) !important; }
 .maplibregl-ctrl-scale { background: transparent !important; color: var(--text-2) !important; border-color: var(--text-2) !important; font-family: var(--font-ui) !important; }
 .maplibregl-ctrl-attrib { font-family: var(--font-ui); }
+
+/* Points of interest (shared by every station). */
+.map-poi { display: flex; align-items: center; gap: 6px; pointer-events: auto; }
+.map-poi-dot { width: 12px; height: 12px; transform: rotate(45deg); background: var(--selected); border: 2px solid var(--surface); box-shadow: 0 0 0 1px var(--selected); }
+.map-poi-label { padding: 1px 6px; border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: 500 12px var(--font-ui); box-shadow: var(--overlay-shadow); white-space: nowrap; }

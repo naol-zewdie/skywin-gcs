@@ -14,7 +14,7 @@ use serde_json::json;
 use skywin_auth::Session;
 use skywin_commands::policy::{allowed, Action};
 use skywin_commands::{NoticeTarget, Requester};
-use skywin_proto::api::{ClientMsg, Reply, ServerMsg};
+use skywin_proto::api::{ClientMsg, Reply, Role, ServerMsg};
 use skywin_recorder::Actor;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -72,6 +72,8 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
     let (mut sink, mut stream) = socket.split();
     let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
     let session: Arc<Mutex<Option<Session>>> = Arc::default();
+    // Snapshot interval for this connection; remote viewers ask for fewer updates.
+    let min_gap_ms: Arc<std::sync::atomic::AtomicU64> = Arc::default();
 
     send(
         &out,
@@ -86,7 +88,9 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
     let writer = {
         let app = app.clone();
         let session = session.clone();
+        let min_gap_ms = min_gap_ms.clone();
         tokio::spawn(async move {
+            let mut last_snapshot = Instant::now() - std::time::Duration::from_secs(10);
             let mut snap = app.snapshot.subscribe();
             let mut alerts = app.alert_list.subscribe();
             let mut notices = app.notices.subscribe();
@@ -97,6 +101,12 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
                     r = snap.changed() => {
                         if r.is_err() { break }
                         if logged_in(&session).is_none() { continue }
+                        let gap = min_gap_ms.load(std::sync::atomic::Ordering::Relaxed);
+                        if gap > 0 && (last_snapshot.elapsed().as_millis() as u64) < gap {
+                            snap.borrow_and_update();
+                            continue;
+                        }
+                        last_snapshot = Instant::now();
                         snap.borrow_and_update().to_string()
                     }
                     r = alerts.changed() => {
@@ -110,6 +120,7 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
                         let mine = match &n.target {
                             NoticeTarget::Session(t) => *t == s.token,
                             NoticeTarget::Role(r) => s.has(*r),
+                            NoticeTarget::Station(st) => *st == s.station,
                         };
                         if !mine { continue }
                         serde_json::to_string(&ServerMsg::Notice { level: n.level, text: n.text }).expect("serialisable")
@@ -140,6 +151,11 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
                 continue;
             }
         };
+        if let ClientMsg::Login { max_rate_hz: Some(hz), .. } = &req {
+            // At most 10 Hz (the core's own rate); at least one update every 2 s.
+            let gap = (1000.0 / hz.clamp(0.5, 10.0)) as u64;
+            min_gap_ms.store(gap, std::sync::atomic::Ordering::Relaxed);
+        }
         handle(&app, &session, &out, req).await;
     }
 
@@ -148,6 +164,7 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
     if let Some(s) = gone {
         if app.detach(&s.token) {
             app.authority.lock().unwrap().disconnected(&s.token, Instant::now());
+            app.commands.payload_authority.lock().unwrap().disconnected(&s.token, Instant::now());
         }
         app.record_event("client_disconnected", json!({ "user": s.username, "station": s.station }));
     }
@@ -173,6 +190,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
                     Some(u) => {
                         let s = app.sessions.lock().unwrap().create(&u, &station);
                         app.authority.lock().unwrap().reconnected(&s.station, &s.username, &s.token);
+                        app.commands.payload_authority.lock().unwrap().reconnected(&s.station, &s.username, &s.token);
                         app.audit("login", &actor(&s), None, json!({}));
                         reply(&out, id, Reply::LoggedIn { session: s.info() });
                         app.attach(&s.token);
@@ -195,6 +213,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             match s {
                 Some(s) => {
                     app.authority.lock().unwrap().reconnected(&s.station, &s.username, &s.token);
+                    app.commands.payload_authority.lock().unwrap().reconnected(&s.station, &s.username, &s.token);
                     app.audit("resume", &actor(&s), None, json!({}));
                     reply(out, id, Reply::LoggedIn { session: s.info() });
                     app.attach(&s.token);
@@ -242,6 +261,59 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
                 }
                 reply(&out, id, o.reply);
             });
+        }
+
+        ClientMsg::Payload { aircraft, command, .. } => {
+            let s = current.expect("checked");
+            let (app, out) = (app.clone(), out.clone());
+            tokio::spawn(async move {
+                let o = app.commands.payload(&requester(&s), aircraft, command).await;
+                reply(&out, id, o.reply);
+            });
+        }
+
+        ClientMsg::AddPoi { aircraft, lat, lon, name, .. } => {
+            let s = current.expect("checked");
+            // Bookmarks and points of interest: pilot, payload and commander (section 2).
+            if !s.roles.iter().any(|r| matches!(r, Role::Pilot | Role::Payload | Role::Commander)) {
+                return reply(out, id, error("not_permitted", "observers cannot mark points of interest"));
+            }
+            let name = name.trim().chars().take(60).collect::<String>();
+            if name.is_empty() || !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+                return reply(out, id, error("bad_request", "a point needs a name and a valid position"));
+            }
+            let poi = {
+                let mut pois = app.pois.lock().unwrap();
+                let id = pois.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+                let poi = skywin_proto::api::Poi { id, aircraft, lat, lon, name, by: format!("{} at {}", s.username, s.station), t_utc_ms: skywin_proto::time::utc_ms() };
+                pois.push(poi.clone());
+                poi
+            };
+            app.audit("poi", &actor(&s), Some(aircraft), json!({ "id": poi.id, "name": poi.name, "lat": lat, "lon": lon }));
+            {
+                let runs = app.runs.lock().unwrap();
+                if let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) {
+                    let _ = app.records.lock().unwrap().event(&run.record_id, poi.t_utc_ms, "poi", &format!("{} marked \"{}\" at {lat:.6}, {lon:.6}", poi.by, poi.name));
+                }
+            }
+            reply(out, id, Reply::Ok { detail: Some(format!("point {} marked", poi.id)) });
+        }
+
+        ClientMsg::RemovePoi { id: poi_id, .. } => {
+            let s = current.expect("checked");
+            if !s.roles.iter().any(|r| matches!(r, Role::Pilot | Role::Payload | Role::Commander)) {
+                return reply(out, id, error("not_permitted", "observers cannot remove points of interest"));
+            }
+            let removed = {
+                let mut pois = app.pois.lock().unwrap();
+                let before = pois.len();
+                pois.retain(|p| p.id != poi_id);
+                before != pois.len()
+            };
+            if removed {
+                app.audit("poi_removed", &actor(&s), None, json!({ "id": poi_id }));
+            }
+            reply(out, id, if removed { Reply::Ok { detail: None } } else { error("unknown_poi", "no such point") });
         }
 
         ClientMsg::Confirm { token, reason, .. } => {

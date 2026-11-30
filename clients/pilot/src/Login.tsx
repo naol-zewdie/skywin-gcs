@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AircraftMark, unlockAudio, type ConnState, type CoreClient } from "@skywin/shared";
+import { PROFILES, type Profile } from "./profile";
 
 const STATION_KEY = "skywin.station";
 
@@ -11,7 +12,21 @@ function savedStation(): string {
   }
 }
 
-export function Login({ client, conn, coreStation, coreVersion }: { client: CoreClient; conn: ConnState; coreStation: string | null; coreVersion: string | null }) {
+export function Login({
+  client,
+  conn,
+  coreStation,
+  coreVersion,
+  profile,
+  onProfile,
+}: {
+  client: CoreClient;
+  conn: ConnState;
+  coreStation: string | null;
+  coreVersion: string | null;
+  profile: Profile;
+  onProfile: (p: Profile) => void;
+}) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [station, setStation] = useState(savedStation);
@@ -23,7 +38,7 @@ export function Login({ client, conn, coreStation, coreVersion }: { client: Core
     unlockAudio();
     setBusy(true);
     setError(null);
-    const r = await client.login(username.trim(), password, station.trim());
+    const r = await client.login(username.trim(), password, station.trim(), PROFILES[profile].maxRateHz);
     setBusy(false);
     if (r.status === "logged_in") {
       try {
@@ -42,10 +57,22 @@ export function Login({ client, conn, coreStation, coreVersion }: { client: Core
         <span className="login-mark">
           <AircraftMark size={28} />
         </span>
-        <h1>Pilot station</h1>
+        <h1>{PROFILES[profile].title}</h1>
         <p className="login-sub">
-          Sign in to fly or watch aircraft from <strong>{coreStation ?? "this field station"}</strong>.
+          Sign in to {PROFILES[profile].verb} from <strong>{coreStation ?? "this field station"}</strong>.
         </p>
+
+        <div className="field">
+          <span id="profile-label">Station type</span>
+          <div className="segmented" role="radiogroup" aria-labelledby="profile-label">
+            {(Object.keys(PROFILES) as Profile[]).map((p) => (
+              <button key={p} type="button" role="radio" aria-checked={profile === p} className={profile === p ? "on" : ""} onClick={() => onProfile(p)}>
+                {PROFILES[p].label}
+              </button>
+            ))}
+          </div>
+          <small>{PROFILES[profile].hint}</small>
+        </div>
 
         <label className="field">
           <span>Username</span>

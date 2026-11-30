@@ -11,6 +11,7 @@ import {
   toneFor,
   type AuthorityAction,
   type FlightCommand,
+  type PayloadCommand,
   type MissionOutcome,
   type PendingConfirm,
   type ProcedureInfo,
@@ -31,6 +32,10 @@ import { Telemetry } from "./Telemetry";
 import { Controls, type LastResult } from "./Controls";
 import { commandTitle, outcomeOk, outcomeText } from "./commands";
 import { useCore } from "./useCore";
+import { AuthorityPanel } from "./AuthorityPanel";
+import { Payload, PoiList } from "./Payload";
+import { Overview } from "./Commander";
+import { effectiveProfile, PROFILES, savedProfile, saveProfile, type Profile } from "./profile";
 
 const THEME_KEY = "skywin.theme";
 const SOUND_KEY = "skywin.sound";
@@ -58,14 +63,43 @@ function savedTheme(): Theme {
 
 type Pending = PendingConfirm & { onResult: (r: Reply) => void };
 
-type Tab = "fly" | "checklist" | "plan" | "fleet" | "records";
-const TABS: { id: Tab; label: string }[] = [
-  { id: "fly", label: "Fly" },
-  { id: "checklist", label: "Checklist" },
-  { id: "plan", label: "Plan" },
-  { id: "fleet", label: "Fleet" },
-  { id: "records", label: "Records" },
-];
+type Tab = "fly" | "camera" | "overview" | "live" | "checklist" | "plan" | "fleet" | "records";
+const TAB_LABEL: Record<Tab, string> = {
+  fly: "Fly",
+  camera: "Camera",
+  overview: "Overview",
+  live: "Live",
+  checklist: "Checklist",
+  plan: "Plan",
+  fleet: "Fleet",
+  records: "Records",
+};
+/** Tabs per station profile (MO-01); the first is the home view. */
+const PROFILE_TABS: Record<Profile, Tab[]> = {
+  pilot: ["fly", "checklist", "plan", "fleet", "records"],
+  payload: ["camera", "checklist", "records"],
+  commander: ["overview", "checklist", "plan", "fleet", "records"],
+  viewer: ["live", "records"],
+};
+const AUTHORITY_TITLE: Record<AuthorityAction["kind"], string> = {
+  claim: "Take command",
+  release: "Release command",
+  take_over: "Take over command",
+  request: "Request command",
+  offer: "Hand over command",
+  accept: "Accept handover",
+  decline: "Decline handover",
+  claim_payload: "Take camera control",
+  release_payload: "Release camera control",
+};
+const PAYLOAD_TITLE: Record<PayloadCommand["kind"], string> = {
+  point: "Point gimbal",
+  center: "Center gimbal",
+  look_down: "Look down",
+  take_photo: "Take photo",
+  start_recording: "Start recording",
+  stop_recording: "Stop recording",
+};
 const EMPTY_DRAFT: PlanDraft = { template: null, points: [], params: {}, drawing: false };
 
 export function App() {
@@ -81,6 +115,9 @@ export function App() {
   const heard = useRef(new Set<number>());
   const [sound, setSound] = useState(savedSound);
   const [tab, setTab] = useState<Tab>("fly");
+  const [chosenProfile, setChosenProfile] = useState<Profile>(savedProfile);
+  const [marking, setMarking] = useState(false);
+  const [poiDraft, setPoiDraft] = useState<{ at: [number, number]; name: string } | null>(null);
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [procedures, setProcedures] = useState<ProcedureInfo[]>([]);
   const [draft, setDraft] = useState<PlanDraft>(EMPTY_DRAFT);
@@ -93,6 +130,14 @@ export function App() {
     batteries: [],
     flightlens: null,
   });
+
+  useEffect(() => saveProfile(chosenProfile), [chosenProfile]);
+  const profile: Profile = session ? effectiveProfile(chosenProfile, session.roles) : chosenProfile;
+  const tabs = PROFILE_TABS[profile];
+  // A new session (or a profile fallback) opens on that profile's home view.
+  useEffect(() => {
+    if (session) setTab(PROFILE_TABS[profile][0]);
+  }, [session, profile]);
 
   // Templates and procedures, once per session.
   useEffect(() => {
@@ -175,11 +220,27 @@ export function App() {
 
   const authority = async (act: AuthorityAction) => {
     if (!a) return;
-    const title = act.kind === "claim" ? "Take authority" : act.kind === "release" ? "Release authority" : "Take over authority";
+    const title = AUTHORITY_TITLE[act.kind];
     setBusy(true);
     const r = await client.request({ type: "authority", aircraft: a.system_id, action: act });
     setBusy(false);
     handleReply(title, r);
+  };
+
+  const payload = async (c: PayloadCommand) => {
+    if (!a) return;
+    setBusy(true);
+    const r = await client.request({ type: "payload", aircraft: a.system_id, command: c });
+    setBusy(false);
+    handleReply(PAYLOAD_TITLE[c.kind], r);
+  };
+
+  const addPoi = async () => {
+    if (!a || !poiDraft || !poiDraft.name.trim()) return;
+    const d = poiDraft;
+    setPoiDraft(null);
+    setMarking(false);
+    await act("Mark point", { type: "add_poi", aircraft: a.system_id, lat: d.at[0], lon: d.at[1], name: d.name.trim() });
   };
 
   const confirm = async (reason: string | null) => {
@@ -267,10 +328,24 @@ export function App() {
   }, [tab, session]);
 
   if (!session) {
-    return <Login client={client} conn={core.conn} coreStation={core.station} coreVersion={core.coreVersion} />;
+    return (
+      <Login client={client} conn={core.conn} coreStation={core.station} coreVersion={core.coreVersion} profile={chosenProfile} onProfile={setChosenProfile} />
+    );
   }
 
-  const canAck = session.roles.some((r) => r === "pilot" || r === "payload" || r === "commander");
+  // The viewer layout is read-only, whatever the user's roles.
+  const operator = session.roles.some((r) => r === "pilot" || r === "payload" || r === "commander");
+  const canAck = profile !== "viewer" && operator;
+  const canMark = profile !== "viewer" && operator;
+  const pois = snapshot?.pois ?? [];
+  const lastResult = last && (
+    <p className={`result rail-result ${last.ok ? "ok" : "fail"}`} role="status">
+      <Icon name={last.ok ? "check" : "x"} size={16} />
+      <span>
+        <strong>{last.title}</strong> {last.text}
+      </span>
+    </p>
+  );
   const coreStale = core.conn !== "open" || now - core.snapshotAt > CORE_STALE_MS;
 
   return (
@@ -317,6 +392,8 @@ export function App() {
               a={a}
               theme={theme}
               route={tab === "plan" && planResult ? planResult.plan.items : (a?.mission?.items ?? null)}
+              pois={pois}
+              onClick={marking && canMark ? (pt) => setPoiDraft({ at: pt, name: "" }) : null}
               drawing={
                 tab === "plan" && draft.template
                   ? {
@@ -333,14 +410,19 @@ export function App() {
         </div>
         <aside className="rail" aria-label="Aircraft">
           <nav className="rail-tabs" role="tablist" aria-label="Station views">
-            {TABS.map((t) => (
-              <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "on" : ""} onClick={() => setTab(t.id)}>
-                {t.label}
-                {t.id === "checklist" && a?.run && !a.run.closed && <span className="tab-dot" aria-label="in progress" />}
+            {tabs.map((t) => (
+              <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
+                {TAB_LABEL[t]}
+                {t === "checklist" && a?.run && !a.run.closed && <span className="tab-dot" aria-label="in progress" />}
               </button>
             ))}
           </nav>
-          {tab === "fly" && (
+          {profile !== chosenProfile && (
+            <p className="profile-fallback" role="status">
+              Your account has no {PROFILES[chosenProfile].label.toLowerCase()} role, so this station shows the read-only viewer layout.
+            </p>
+          )}
+          {(tab === "fly" || tab === "camera" || tab === "live") && (
             <div className="rail-hud">
               <Hud a={a} />
             </div>
@@ -366,8 +448,53 @@ export function App() {
             />
           ) : tab === "records" ? (
             <RecordList records={records} onOpen={(id) => void openRecord(id)} onRefresh={() => void loadRecords()} />
+          ) : tab === "overview" ? (
+            <>
+              <Overview aircraft={aircraftList} selected={a?.system_id ?? null} onSelect={setSelected} />
+              {a && <AuthorityPanel a={a} session={session} busy={busy} onAuthority={authority} />}
+              {a && (
+                <PoiList
+                  pois={pois.filter((p) => p.aircraft === a.system_id)}
+                  canMark={canMark}
+                  marking={marking}
+                  onMark={setMarking}
+                  onRemove={(id) => void act("Remove point", { type: "remove_poi", id })}
+                />
+              )}
+              {lastResult}
+              {a && <WhatNextPanel items={a.what_next} />}
+            </>
           ) : a ? (
-            tab === "fly" ? (
+            tab === "camera" ? (
+              <>
+                <Payload
+                  a={a}
+                  session={session}
+                  pois={pois}
+                  busy={busy}
+                  marking={marking}
+                  onMark={setMarking}
+                  onAuthority={authority}
+                  onCommand={payload}
+                  onRemovePoi={(id) => void act("Remove point", { type: "remove_poi", id })}
+                />
+                {lastResult}
+                <Telemetry a={a} links={snapshot?.links ?? []} />
+              </>
+            ) : tab === "live" ? (
+              <>
+                <section className="rail-section viewer-note">
+                  <p>
+                    <strong>Watching {a.name}.</strong>{" "}
+                    {a.authority ? `${a.authority.username} flies it from ${a.authority.station}.` : "Nobody holds command."} This station is read-only.
+                  </p>
+                </section>
+                {a.mission?.progress && <SurveyProgress p={a.mission.progress} name={a.mission.name} />}
+                <WhatNextPanel items={a.what_next} />
+                <PoiList pois={pois.filter((p) => p.aircraft === a.system_id)} canMark={false} marking={false} onMark={() => {}} onRemove={() => {}} />
+                <Telemetry a={a} links={snapshot?.links ?? []} />
+              </>
+            ) : tab === "fly" ? (
               <>
                 <Controls a={a} session={session} busy={busy} last={last} onCommand={command} onAuthority={authority} />
                 {a.mission?.progress && <SurveyProgress p={a.mission.progress} name={a.mission.name} />}
@@ -397,14 +524,7 @@ export function App() {
                   }
                   onViewRecord={(id) => void openRecord(id)}
                 />
-                {last && (
-                  <p className={`result rail-result ${last.ok ? "ok" : "fail"}`} role="status">
-                    <Icon name={last.ok ? "check" : "x"} size={16} />
-                    <span>
-                      <strong>{last.title}</strong> {last.text}
-                    </span>
-                  </p>
-                )}
+                {lastResult}
               </>
             ) : (
               <Plan
@@ -437,6 +557,38 @@ export function App() {
       </main>
       {pending && <ConfirmDialog pending={pending} onConfirm={confirm} onCancel={cancel} busy={busy} error={confirmError} />}
       {record && <RecordView r={record} onClose={() => setRecord(null)} />}
+      {poiDraft && (
+        <div className="modal-backdrop" onClick={() => setPoiDraft(null)}>
+          <form
+            className="modal"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void addPoi();
+            }}
+          >
+            <div className="modal-head">
+              <h2>Mark point</h2>
+            </div>
+            <p className="modal-effect num">
+              {poiDraft.at[0].toFixed(5)}, {poiDraft.at[1].toFixed(5)}
+            </p>
+            <label className="field">
+              <span>Name</span>
+              <small>Every station sees this point on its map.</small>
+              <input value={poiDraft.name} onChange={(e) => setPoiDraft({ ...poiDraft, name: e.target.value })} maxLength={60} autoFocus required />
+            </label>
+            <div className="modal-actions">
+              <button type="button" className="btn ghost" onClick={() => setPoiDraft(null)}>
+                Cancel
+              </button>
+              <button className="btn primary" disabled={!poiDraft.name.trim()}>
+                Mark point
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

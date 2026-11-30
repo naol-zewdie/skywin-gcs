@@ -21,7 +21,7 @@ function aircraft(over: Partial<AircraftState> = {}): AircraftState {
     battery: fresh, battery_v: 16, battery_a: 1, battery_pct: 90, cell_spread_v: 0.01,
     gps: fresh, gps_fix: "3D_FIX", gps_fix_ok: true, satellites: 14, hdop: 0.7,
     health: fresh, sensors: [], home: null, distance_home_m: null, active_link: "radio",
-    authority: null, track: [], time_boot_ms: 0, mission: null, run: null,
+    authority: null, payload_authority: null, gimbal: null, track: [], time_boot_ms: 0, mission: null, run: null,
     autopilot_version: null, what_next: [], battery_rate_pct_min: null, camera_triggers: null,
     ...over,
   };
@@ -36,18 +36,18 @@ describe("controlState", () => {
 
   it("needs authority, and names the holder", () => {
     expect(controlState(session(["pilot"]), aircraft()).reason).toMatch(/Take command authority/);
-    const held = aircraft({ authority: { station: "pilot-2", username: "p2", disconnected: false, grace_left_ms: null } });
+    const held = aircraft({ authority: { station: "pilot-2", username: "p2", disconnected: false, grace_left_ms: null, transfer: null } });
     expect(controlState(session(["pilot"]), held).reason).toBe("Authority held by p2 at pilot-2");
   });
 
   it("enabled for the holding station and user only", () => {
-    const a = aircraft({ authority: { station: "pilot-1", username: "p1", disconnected: false, grace_left_ms: null } });
+    const a = aircraft({ authority: { station: "pilot-1", username: "p1", disconnected: false, grace_left_ms: null, transfer: null } });
     expect(controlState(session(["pilot"]), a).enabled).toBe(true);
     expect(controlState(session(["pilot"], "pilot-1", "other"), a).enabled).toBe(false);
   });
 
   it("disabled when the aircraft is lost", () => {
-    const a = aircraft({ connected: false, authority: { station: "pilot-1", username: "p1", disconnected: false, grace_left_ms: null } });
+    const a = aircraft({ connected: false, authority: { station: "pilot-1", username: "p1", disconnected: false, grace_left_ms: null, transfer: null } });
     expect(controlState(session(["pilot"]), a).reason).toBe("Aircraft not connected");
   });
 });

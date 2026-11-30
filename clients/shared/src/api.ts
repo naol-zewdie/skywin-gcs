@@ -156,8 +156,9 @@ export class CoreClient {
     this.emit("session", s);
   }
 
-  async login(username: string, password: string, station: string): Promise<Reply> {
-    const r = await this.request({ type: "login", username, password, station });
+  /** `maxRateHz` caps snapshot updates (remote viewers over slow links). */
+  async login(username: string, password: string, station: string, maxRateHz: number | null = null): Promise<Reply> {
+    const r = await this.request({ type: "login", username, password, station, max_rate_hz: maxRateHz });
     if (r.status === "logged_in") this.setSession(r.session);
     return r;
   }

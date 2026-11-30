@@ -46,3 +46,8 @@ export type { BatteryInfo } from "./schema/BatteryInfo";
 export type { MaintenanceItem } from "./schema/MaintenanceItem";
 export type { LogSync } from "./schema/LogSync";
 export type { SyncState } from "./schema/SyncState";
+export type { Poi } from "./schema/Poi";
+export type { GimbalState } from "./schema/GimbalState";
+export type { PayloadCommand } from "./schema/PayloadCommand";
+export type { AuthorityTransfer } from "./schema/AuthorityTransfer";
+export type { AuthorityHolder } from "./schema/AuthorityHolder";

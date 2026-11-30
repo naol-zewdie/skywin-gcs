@@ -1,10 +1,15 @@
 //! Command authority (MO-02): at most one holder (station + user) per aircraft.
 //!
-//! Phase 1 implements claim, release and commander take-over; request/handover between
-//! stations arrive with the multi-station work in phase 4. Authority survives a client crash
-//! for a grace period, then lapses.
+//! Transfers (plan section 8):
+//! * claim when nobody holds it; release on the ground;
+//! * request: another station asks, the holder accepts or declines;
+//! * handover: the holder offers to a named station, that station accepts or declines;
+//! * commander take-over: immediate, for emergencies.
+//!
+//! A pending request or offer expires after [`TRANSFER_TTL`]. Authority survives a client
+//! crash for a grace period, then lapses.
 
-use skywin_proto::api::AuthorityHolder;
+use skywin_proto::api::{AuthorityHolder, AuthorityTransfer, TransferKind};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -22,6 +27,24 @@ pub enum AuthorityError {
     HeldBy { station: String, username: String },
     NotHolder,
     Airborne,
+    NobodyHolds,
+    NoTransfer,
+    NotYours,
+    SameStation,
+}
+
+/// How long a request or offer waits for an answer.
+pub const TRANSFER_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transfer {
+    pub kind: TransferKind,
+    pub from_station: String,
+    pub from_user: String,
+    pub from_session: String,
+    /// Offers name the receiving station.
+    pub to_station: Option<String>,
+    pub created: Instant,
 }
 
 impl std::fmt::Display for AuthorityError {
@@ -30,6 +53,10 @@ impl std::fmt::Display for AuthorityError {
             Self::HeldBy { station, username } => write!(f, "command authority is held by {username} at {station}"),
             Self::NotHolder => write!(f, "this station does not hold command authority"),
             Self::Airborne => write!(f, "authority cannot be released while the aircraft is armed or airborne"),
+            Self::NobodyHolds => write!(f, "nobody holds command authority; take it instead"),
+            Self::NoTransfer => write!(f, "there is no pending request or offer"),
+            Self::NotYours => write!(f, "this request or offer is not for this station"),
+            Self::SameStation => write!(f, "this station already holds command authority"),
         }
     }
 }
@@ -44,12 +71,100 @@ pub struct Lapsed {
 #[derive(Debug)]
 pub struct Authority {
     holders: HashMap<u8, Holder>,
+    transfers: HashMap<u8, Transfer>,
     pub grace: Duration,
 }
 
 impl Authority {
     pub fn new(grace: Duration) -> Self {
-        Self { holders: HashMap::new(), grace }
+        Self { holders: HashMap::new(), transfers: HashMap::new(), grace }
+    }
+
+    pub fn transfer(&self, aircraft: u8) -> Option<&Transfer> {
+        self.transfers.get(&aircraft).filter(|t| t.created.elapsed() < TRANSFER_TTL)
+    }
+
+    /// Another station asks the holder for authority.
+    pub fn request(&mut self, aircraft: u8, station: &str, username: &str, session: &str) -> Result<(), AuthorityError> {
+        let h = self.holders.get(&aircraft).ok_or(AuthorityError::NobodyHolds)?;
+        if h.station == station && h.username == username {
+            return Err(AuthorityError::SameStation);
+        }
+        self.transfers.insert(
+            aircraft,
+            Transfer {
+                kind: TransferKind::Request,
+                from_station: station.into(),
+                from_user: username.into(),
+                from_session: session.into(),
+                to_station: None,
+                created: Instant::now(),
+            },
+        );
+        Ok(())
+    }
+
+    /// The holder offers authority to a named station.
+    pub fn offer(&mut self, aircraft: u8, station: &str, username: &str, session: &str, to_station: &str) -> Result<(), AuthorityError> {
+        if !self.holds(aircraft, station, username) {
+            return Err(AuthorityError::NotHolder);
+        }
+        if to_station == station {
+            return Err(AuthorityError::SameStation);
+        }
+        self.transfers.insert(
+            aircraft,
+            Transfer {
+                kind: TransferKind::Offer,
+                from_station: station.into(),
+                from_user: username.into(),
+                from_session: session.into(),
+                to_station: Some(to_station.into()),
+                created: Instant::now(),
+            },
+        );
+        Ok(())
+    }
+
+    /// Accept the pending transfer: the holder accepts a request, the named station accepts an
+    /// offer. Returns the previous holder and the new one.
+    pub fn accept(&mut self, aircraft: u8, station: &str, username: &str, session: &str) -> Result<(Holder, Holder), AuthorityError> {
+        let t = self.transfer(aircraft).cloned().ok_or(AuthorityError::NoTransfer)?;
+        let prev = self.holders.get(&aircraft).cloned().ok_or(AuthorityError::NobodyHolds)?;
+        let next = match t.kind {
+            TransferKind::Request => {
+                if !(prev.station == station && prev.username == username) {
+                    return Err(AuthorityError::NotYours);
+                }
+                // The requester's session at the time of the request.
+                Holder { station: t.from_station, username: t.from_user, session: t.from_session, since_utc_ms: 0, disconnected_at: None }
+            }
+            TransferKind::Offer => {
+                if t.to_station.as_deref() != Some(station) || prev.station != t.from_station {
+                    return Err(AuthorityError::NotYours);
+                }
+                Holder { station: station.into(), username: username.into(), session: session.into(), since_utc_ms: 0, disconnected_at: None }
+            }
+        };
+        let next = Holder { since_utc_ms: skywin_proto::time::utc_ms(), ..next };
+        self.transfers.remove(&aircraft);
+        self.holders.insert(aircraft, next.clone());
+        Ok((prev, next))
+    }
+
+    /// Decline (or withdraw) the pending transfer. Allowed for both sides of it.
+    pub fn decline(&mut self, aircraft: u8, station: &str, username: &str) -> Result<Transfer, AuthorityError> {
+        let t = self.transfer(aircraft).cloned().ok_or(AuthorityError::NoTransfer)?;
+        let initiator = t.from_station == station && t.from_user == username;
+        let receiver = match t.kind {
+            TransferKind::Request => self.holds(aircraft, station, username),
+            TransferKind::Offer => t.to_station.as_deref() == Some(station),
+        };
+        if !(initiator || receiver) {
+            return Err(AuthorityError::NotYours);
+        }
+        self.transfers.remove(&aircraft);
+        Ok(t)
     }
 
     pub fn holder(&self, aircraft: u8) -> Option<&Holder> {
@@ -88,12 +203,14 @@ impl Authority {
         if airborne {
             return Err(AuthorityError::Airborne);
         }
+        self.transfers.remove(&aircraft);
         Ok(self.holders.remove(&aircraft).expect("holds() checked"))
     }
 
     /// Commander take-over: always succeeds, returns the previous holder to alert.
     pub fn take_over(&mut self, aircraft: u8, station: &str, username: &str, session: &str) -> Option<Holder> {
         let prev = self.holders.remove(&aircraft);
+        self.transfers.remove(&aircraft);
         self.claim(aircraft, station, username, session).expect("slot is free");
         prev.filter(|p| !(p.station == station && p.username == username))
     }
@@ -122,8 +239,12 @@ impl Authority {
             .filter(|(_, h)| h.disconnected_at.is_some_and(|t| now.saturating_duration_since(t) >= grace))
             .map(|(a, _)| *a)
             .collect();
+        self.transfers.retain(|_, t| now.saturating_duration_since(t.created) < TRANSFER_TTL);
         gone.into_iter()
-            .map(|a| Lapsed { aircraft: a, holder: self.holders.remove(&a).expect("listed") })
+            .map(|a| {
+                self.transfers.remove(&a);
+                Lapsed { aircraft: a, holder: self.holders.remove(&a).expect("listed") }
+            })
             .collect()
     }
 
@@ -135,6 +256,13 @@ impl Authority {
             grace_left_ms: h
                 .disconnected_at
                 .map(|t| self.grace.saturating_sub(now.saturating_duration_since(t)).as_millis() as u64),
+            transfer: self.transfer(aircraft).map(|t| AuthorityTransfer {
+                kind: t.kind,
+                from_station: t.from_station.clone(),
+                from_user: t.from_user.clone(),
+                to_station: t.to_station.clone(),
+                expires_in_ms: TRANSFER_TTL.saturating_sub(now.saturating_duration_since(t.created)).as_millis() as u64,
+            }),
         })
     }
 }
@@ -186,6 +314,46 @@ mod tests {
         assert_eq!(a.holder(1).unwrap().session, "s9");
     }
 
+    #[test]
+    fn request_accept_decline() {
+        let mut a = Authority::new(Duration::from_secs(15));
+        assert_eq!(a.request(1, "pilot-2", "p2", "s2"), Err(AuthorityError::NobodyHolds));
+        a.claim(1, "pilot-1", "p1", "s1").unwrap();
+        assert_eq!(a.request(1, "pilot-1", "p1", "s1"), Err(AuthorityError::SameStation));
+        a.request(1, "pilot-2", "p2", "s2").unwrap();
+        // Only the holder accepts a request.
+        assert_eq!(a.accept(1, "pilot-2", "p2", "s2"), Err(AuthorityError::NotYours));
+        let (prev, next) = a.accept(1, "pilot-1", "p1", "s1").unwrap();
+        assert_eq!((prev.station.as_str(), next.station.as_str(), next.session.as_str()), ("pilot-1", "pilot-2", "s2"));
+        assert!(a.holds(1, "pilot-2", "p2") && a.transfer(1).is_none());
+        // A declined request leaves authority where it was.
+        a.request(1, "pilot-1", "p1", "s1").unwrap();
+        a.decline(1, "pilot-2", "p2").unwrap();
+        assert!(a.holds(1, "pilot-2", "p2") && a.transfer(1).is_none());
+    }
+
+    #[test]
+    fn offer_to_a_named_station() {
+        let mut a = Authority::new(Duration::from_secs(15));
+        a.claim(1, "pilot-1", "p1", "s1").unwrap();
+        assert_eq!(a.offer(1, "pilot-2", "p2", "s2", "pilot-3"), Err(AuthorityError::NotHolder));
+        a.offer(1, "pilot-1", "p1", "s1", "pilot-2").unwrap();
+        assert_eq!(a.accept(1, "pilot-3", "p3", "s3"), Err(AuthorityError::NotYours), "only the named station");
+        assert_eq!(a.decline(1, "pilot-3", "p3"), Err(AuthorityError::NotYours));
+        a.accept(1, "pilot-2", "p2", "s2").unwrap();
+        assert!(a.holds(1, "pilot-2", "p2"));
+    }
+
+    #[test]
+    fn take_over_cancels_a_pending_transfer() {
+        let mut a = Authority::new(Duration::from_secs(15));
+        a.claim(1, "pilot-1", "p1", "s1").unwrap();
+        a.offer(1, "pilot-1", "p1", "s1", "pilot-2").unwrap();
+        a.take_over(1, "cmd-1", "c1", "s3");
+        assert_eq!(a.accept(1, "pilot-2", "p2", "s2"), Err(AuthorityError::NoTransfer));
+        assert!(a.holds(1, "cmd-1", "c1"));
+    }
+
     #[derive(Debug, Clone)]
     enum Op {
         Claim(u8, usize),
@@ -194,6 +362,10 @@ mod tests {
         Disconnect(usize),
         Reconnect(usize),
         Advance(u64),
+        Request(u8, usize),
+        Offer(u8, usize, usize),
+        Accept(u8, usize),
+        Decline(u8, usize),
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -206,6 +378,10 @@ mod tests {
             st.clone().prop_map(Op::Disconnect),
             st.prop_map(Op::Reconnect),
             (0u64..20).prop_map(Op::Advance),
+            (1u8..3, 0usize..3).prop_map(|(a, s)| Op::Request(a, s)),
+            (1u8..3, 0usize..3, 0usize..3).prop_map(|(a, s, t)| Op::Offer(a, s, t)),
+            (1u8..3, 0usize..3).prop_map(|(a, s)| Op::Accept(a, s)),
+            (1u8..3, 0usize..3).prop_map(|(a, s)| Op::Decline(a, s)),
         ]
     }
 
@@ -229,6 +405,10 @@ mod tests {
                     Op::Disconnect(s) => a.disconnected(stations[s], now),
                     Op::Reconnect(s) => a.reconnected(stations[s], stations[s], stations[s]),
                     Op::Advance(secs) => { now += Duration::from_secs(secs); a.expire(now); }
+                    Op::Request(ac, s) => { let _ = a.request(ac, stations[s], stations[s], stations[s]); }
+                    Op::Offer(ac, s, t) => { let _ = a.offer(ac, stations[s], stations[s], stations[s], stations[t]); }
+                    Op::Accept(ac, s) => { let _ = a.accept(ac, stations[s], stations[s], stations[s]); }
+                    Op::Decline(ac, s) => { let _ = a.decline(ac, stations[s], stations[s]); }
                 }
                 for ac in 1u8..3 {
                     let holding = stations.iter().filter(|s| a.holds(ac, s, s)).count();

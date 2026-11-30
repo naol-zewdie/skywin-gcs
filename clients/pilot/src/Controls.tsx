@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { AircraftState, AuthorityAction, FlightCommand, FlightMode, SessionInfo } from "@skywin/shared";
 import { Icon, modeLabel, SELECTABLE_MODES, type IconName } from "@skywin/shared";
 import { airborne, controlState, nextAction, outcomeOk } from "./commands";
+import { AuthorityPanel } from "./AuthorityPanel";
 
 export interface LastResult {
   title: string;
@@ -43,50 +44,12 @@ export function Controls({
   const off = !st.enabled || busy;
   const inAir = airborne(a);
   const flyer = session.roles.includes("pilot") || session.roles.includes("commander");
-  const commander = session.roles.includes("commander");
   const held = !!a.authority;
   const next = nextAction(a, alt);
 
   return (
     <>
-      <section className="rail-section authority" aria-label="Command authority">
-        <Icon name={st.holdsAuthority ? "lock" : "unlock"} size={20} className={st.holdsAuthority ? "t-ok" : "dim"} />
-        <div className="authority-text">
-          {st.holdsAuthority ? (
-            <>
-              <strong>You fly {a.name}</strong>
-              <span>Other stations can watch but not command.</span>
-            </>
-          ) : held ? (
-            <>
-              <strong>
-                {a.authority!.username} flies {a.name}
-              </strong>
-              <span>From station {a.authority!.station}</span>
-            </>
-          ) : (
-            <>
-              <strong>Nobody flies {a.name}</strong>
-              <span>{flyer ? "Take command to control it." : "You can watch this flight."}</span>
-            </>
-          )}
-        </div>
-        {flyer && !held && (
-          <button className="btn primary" disabled={busy} onClick={() => onAuthority({ kind: "claim" })}>
-            Take command
-          </button>
-        )}
-        {st.holdsAuthority && (
-          <button className="btn" disabled={busy || inAir} title={inAir ? "Hand back command only on the ground, disarmed" : undefined} onClick={() => onAuthority({ kind: "release" })}>
-            Hand back
-          </button>
-        )}
-        {commander && held && !st.holdsAuthority && (
-          <button className="btn danger" disabled={busy} onClick={() => onAuthority({ kind: "take_over" })}>
-            Take over
-          </button>
-        )}
-      </section>
+      <AuthorityPanel a={a} session={session} busy={busy} onAuthority={onAuthority} />
 
       <section className="rail-section flight" aria-label="Flight controls">
         {/* "Take command first" is already said in the authority row above. */}
