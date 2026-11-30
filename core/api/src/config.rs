@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     /// Name of this field station, shown to clients and in records.
     pub station_name: String,
-    /// HTTP + WebSocket address for clients. Keep it on localhost unless the network is
-    /// encrypted (TLS arrives in phase 4).
+    /// HTTP + WebSocket address for clients. Anything other than localhost needs `tls`.
     pub listen: String,
+    /// Certificate and key for HTTPS/WSS (SE-04). Required to listen beyond localhost.
+    #[serde(default)]
+    pub tls: Option<TlsConfig>,
     pub data_dir: PathBuf,
     #[serde(default)]
     pub users_file: Option<PathBuf>,
@@ -54,6 +56,21 @@ pub struct Config {
     pub stale_after: StaleAfter,
 }
 
+/// PEM files for the station's TLS certificate (see `skywin-core tls self-signed`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct TlsConfig {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+/// True when `listen` only accepts connections from this machine.
+pub fn listen_is_local(listen: &str) -> bool {
+    if let Ok(a) = listen.parse::<std::net::SocketAddr>() {
+        return a.ip().is_loopback();
+    }
+    listen.rsplit_once(':').is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"))
+}
+
 fn default_grace() -> u64 { 15 }
 fn default_templates() -> PathBuf { "config/templates".into() }
 fn default_procedures() -> PathBuf { "config/procedures".into() }
@@ -79,6 +96,14 @@ impl Config {
         names.sort_unstable();
         if names.windows(2).any(|w| w[0] == w[1]) {
             anyhow::bail!("link names must be unique");
+        }
+        // Passwords, session tokens and commands never cross a network in the clear (SE-04).
+        if self.tls.is_none() && !listen_is_local(&self.listen) {
+            anyhow::bail!(
+                "listen {} accepts connections from other machines, which needs tls (cert and key) in the station config; \
+                 create a certificate with `skywin-core tls self-signed`, or listen on 127.0.0.1",
+                self.listen
+            );
         }
         if !skywin_auth::valid_station(&self.station_name) {
             anyhow::bail!("station_name must be 1-32 letters, digits, '-' or '_'");
@@ -106,5 +131,23 @@ mod tests {
         cfg.validate().unwrap();
         assert_eq!(cfg.authority_grace_s, 15);
         assert!(!cfg.maintenance_mode);
+    }
+
+    #[test]
+    fn network_listening_needs_tls() {
+        let text = include_str!("../../../config/station.yaml");
+        let mut cfg: Config = serde_yaml::from_str(text).unwrap();
+        for local in ["127.0.0.1:8710", "[::1]:8710", "localhost:8710"] {
+            cfg.listen = local.into();
+            cfg.validate().unwrap();
+        }
+        for open in ["0.0.0.0:8710", "192.168.1.10:8710", "[::]:8710", "station.local:8710"] {
+            cfg.listen = open.into();
+            let e = cfg.validate().unwrap_err().to_string();
+            assert!(e.contains("needs tls"), "{open}: {e}");
+        }
+        cfg.tls = Some(TlsConfig { cert: "c.pem".into(), key: "k.pem".into() });
+        cfg.listen = "0.0.0.0:8710".into();
+        cfg.validate().unwrap();
     }
 }

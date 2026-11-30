@@ -52,6 +52,7 @@ pub fn config(name: &str, links: Vec<(&str, LinkRole, u16)>) -> Config {
     Config {
         station_name: "test-station".into(),
         listen: "127.0.0.1:0".into(),
+        tls: None,
         data_dir: tmp_dir(name),
         users_file: None,
         tiers_file: repo.join("config/tiers.yaml"),

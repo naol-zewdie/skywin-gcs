@@ -4,4 +4,6 @@ dist/
 /data/
 *.tlog
 .env
+# Station TLS keys stay on the station (SE-04).
+/config/tls/
 __pycache__/

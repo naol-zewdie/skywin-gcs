@@ -5,7 +5,7 @@ aircraft links and enforces every safety rule. Pilot, payload, commander and bro
 are clients of the core. QGroundControl remains the tool for setup and calibration.
 
 This repository holds **phases 0–3** of the build plan (the single-operator MVP plus the data
-platform) and the first round of **phase 4** (multi-operator). It contains:
+platform) and the first two rounds of **phase 4** (multi-operator). It contains:
 - the core service;
 - the pilot station;
 - mission templates with upload and read-back;
@@ -16,13 +16,14 @@ platform) and the first round of **phase 4** (multi-operator). It contains:
 - automatic FlightLens analysis of every flight;
 - fleet and maintenance tracking;
 - command handover between stations, a payload (camera) station, commander and viewer layouts;
+- encrypted station connections (HTTPS/WSS);
 - the simulation and link-fault tools.
 
 Verification status, including what is still open:
 - [Phase 1](docs/phase-1-verification.md)
 - [Phase 2](docs/phase-2-verification.md)
 - [Phase 3](docs/phase-3-verification.md)
-- [Phase 4, round 1](docs/phase-4-verification.md)
+- [Phase 4](docs/phase-4-verification.md)
 
 ```
 core/        Rust workspace (one crate per module, plan section 12)
@@ -70,6 +71,18 @@ Then try a full mission:
 5. After landing, finish post-flight and close the record. Open it under **Records**.
 
 Use a second browser window as `commander` to try a take-over (tier 3).
+
+## Stations on other machines (TLS)
+
+The core listens on 127.0.0.1 only, unless the station config has a TLS certificate (SE-04):
+
+```
+.\target\debug\skywin-core.exe tls self-signed --name field-station-1.local --name 192.168.1.10
+```
+
+Then set `listen: 0.0.0.0:8710` and uncomment `tls:` in `config/station.yaml`. Trust
+`config/tls/cert.pem` on each station laptop, and check the fingerprint the core logs at start
+against the one the browser shows. Stations then open `https://<host>:8710`.
 
 ## Run against PX4 SITL or a real radio
 

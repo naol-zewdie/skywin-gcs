@@ -14,6 +14,8 @@
 - Audit entries are append-only and hash-chained. Never rewrite `data/audit.jsonl`.
 - Flight authority and camera (payload) authority are separate. Payload commands never move
   the aircraft and never need flight authority; flight commands never use camera authority.
+- Clients reach the core over the network only with TLS. `Config::validate` refuses a non-local
+  `listen` without `tls`; never weaken that check. Keys in `config/tls/` are never committed.
 - Station profiles (pilot, payload, commander, viewer) are layouts, not permissions. The core
   checks every request by role and authority whatever layout sent it.
 - Procedure checks treat a missing or stale value as unknown, never as a pass. Mission

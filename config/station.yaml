@@ -2,9 +2,15 @@
 
 station_name: field-station-1
 
-# Clients (pilot station, viewers) connect here. Stays on localhost until station-server
-# traffic is encrypted (SE-04, phase 4).
+# Clients (pilot station, viewers) connect here. Listening beyond localhost (0.0.0.0 or a LAN
+# address) needs tls below; the core refuses to start otherwise (SE-04).
 listen: 127.0.0.1:8710
+# HTTPS and WSS for stations on other machines. Create the files with
+#   skywin-core tls self-signed --name <host name> --name <LAN IP>
+# and trust cert.pem on each station laptop. key.pem never leaves this machine.
+# tls:
+#   cert: config/tls/cert.pem
+#   key: config/tls/key.pem
 
 data_dir: data                  # audit.jsonl, users.yaml, sessions/<utc>/telemetry.tlog
 tiers_file: config/tiers.yaml   # confirmation tiers, reviewed by operations

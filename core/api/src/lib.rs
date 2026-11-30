@@ -5,6 +5,7 @@
 
 pub mod config;
 mod ops;
+pub mod tls;
 mod ws;
 
 use anyhow::Context;
@@ -200,6 +201,12 @@ pub struct Core {
 
 /// Start everything: links, the frame loop, the 10 Hz state loop and the client server.
 pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
+    cfg.validate()?;
+    // Load the certificate before anything else starts, so a bad one stops the core at once.
+    let tls_cfg = match &cfg.tls {
+        Some(t) => Some((tls::server_config(&t.cert, &t.key)?, tls::fingerprint(&t.cert)?)),
+        None => None,
+    };
     std::fs::create_dir_all(&cfg.data_dir).with_context(|| format!("create {}", cfg.data_dir.display()))?;
     let tiers = Tiers::load(&cfg.tiers_file).map_err(anyhow::Error::msg)?;
     let templates = skywin_missions::load_templates(&cfg.templates_dir).map_err(anyhow::Error::msg)?;
@@ -342,12 +349,25 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         .with_context(|| format!("listen on {}", app.cfg.listen))?;
     let addr = listener.local_addr()?;
     let router = ws::router(app.clone());
-    tokio::spawn(async move {
-        if let Err(e) = axum::serve(listener, router).await {
-            tracing::error!(error = %e, "client server stopped");
+    match tls_cfg {
+        Some((server_cfg, fingerprint)) => {
+            let listener = tls::TlsListener::new(listener, server_cfg)?;
+            tracing::info!(%fingerprint, "TLS on: stations connect with https:// and wss://");
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, router).await {
+                    tracing::error!(error = %e, "client server stopped");
+                }
+            });
         }
-    });
-    tracing::info!(%addr, station = %app.cfg.station_name, "skywin core listening");
+        None => {
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, router).await {
+                    tracing::error!(error = %e, "client server stopped");
+                }
+            });
+        }
+    }
+    tracing::info!(%addr, station = %app.cfg.station_name, tls = app.cfg.tls.is_some(), "skywin core listening");
     Ok(Core { addr, app })
 }
 

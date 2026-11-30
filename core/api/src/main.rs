@@ -29,6 +29,27 @@ enum Cmd {
         #[command(subcommand)]
         cmd: AuditCmd,
     },
+    /// TLS certificate tools (SE-04).
+    Tls {
+        #[command(subcommand)]
+        cmd: TlsCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum TlsCmd {
+    /// Create a self-signed certificate for this field station. Name every host name and IP
+    /// address the stations will type in the address bar.
+    SelfSigned {
+        /// Host name or IP address (repeat for several).
+        #[arg(long = "name", required = true)]
+        names: Vec<String>,
+        /// Folder for cert.pem and key.pem.
+        #[arg(long, default_value = "config/tls")]
+        out: PathBuf,
+    },
+    /// Print the SHA-256 fingerprint of the configured certificate.
+    Fingerprint,
 }
 
 #[derive(Subcommand)]
@@ -92,7 +113,8 @@ async fn main() -> anyhow::Result<()> {
             if let Some(dir) = core.app.session_dir() {
                 tracing::info!(dir = %dir.display(), "recording this session");
             }
-            println!("Skywin core ready: http://{}", core.addr);
+            let scheme = if core.app.cfg.tls.is_some() { "https" } else { "http" };
+            println!("Skywin core ready: {scheme}://{}", core.addr);
             tokio::signal::ctrl_c().await?;
             tracing::info!("shutting down");
             core.app.audit("core_stop", &skywin_recorder::Actor::system(), None, serde_json::json!({}));
@@ -129,6 +151,25 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             }
+        }
+        Cmd::Tls { cmd: TlsCmd::SelfSigned { names, out } } => {
+            let (cert_path, key_path) = (out.join("cert.pem"), out.join("key.pem"));
+            if cert_path.exists() || key_path.exists() {
+                anyhow::bail!("{} already holds a certificate; move it away first (stations trust the old one)", out.display());
+            }
+            std::fs::create_dir_all(&out)?;
+            let (cert, key) = skywin_core::tls::self_signed(names.clone())?;
+            std::fs::write(&cert_path, cert)?;
+            std::fs::write(&key_path, key)?;
+            println!("wrote {} and {} for {}", cert_path.display(), key_path.display(), names.join(", "));
+            println!("SHA-256 fingerprint: {}", skywin_core::tls::fingerprint(&cert_path)?);
+            println!("Keep key.pem on this machine only. Add to the station config:");
+            println!("tls:\n  cert: {}\n  key: {}", cert_path.display(), key_path.display());
+        }
+        Cmd::Tls { cmd: TlsCmd::Fingerprint } => {
+            let cfg = Config::load(&cli.config)?;
+            let Some(t) = cfg.tls else { anyhow::bail!("no tls in {}", cli.config.display()) };
+            println!("{}", skywin_core::tls::fingerprint(&t.cert)?);
         }
         Cmd::Audit { cmd: AuditCmd::Verify { path } } => {
             let path = match path {
