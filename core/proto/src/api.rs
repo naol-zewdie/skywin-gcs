@@ -320,6 +320,26 @@ pub struct Snapshot {
     pub links: Vec<LinkStatus>,
     /// Points of interest marked on any station.
     pub pois: Vec<Poi>,
+    /// Delivery of records, logs and the audit log to the operations server (`None` = this
+    /// station has no operations server configured).
+    pub ops_sync: Option<OpsSyncStatus>,
+}
+
+/// How far this station's data has reached the operations server. Flying never waits on it.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
+#[ts(export)]
+pub struct OpsSyncStatus {
+    pub url: String,
+    /// `None` until the first attempt.
+    pub reachable: Option<bool>,
+    /// Closed records the server does not fully have yet (record, analysis or log).
+    pub pending_records: u32,
+    /// Audit entries the server does not have yet; `None` = not known.
+    #[ts(type = "number | null")]
+    pub audit_behind: Option<u64>,
+    #[ts(type = "number | null")]
+    pub last_ok_utc_ms: Option<u64>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]

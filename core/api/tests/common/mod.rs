@@ -62,6 +62,7 @@ pub fn config(name: &str, links: Vec<(&str, LinkRole, u16)>) -> Config {
         px4_params_dir: repo.join("config/px4-params"),
         maintenance_file: repo.join("config/maintenance.yaml"),
         flightlens: None,
+        ops_server: None,
         alerts: Default::default(),
         static_dir: None,
         authority_grace_s: 2,

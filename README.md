@@ -5,7 +5,7 @@ aircraft links and enforces every safety rule. Pilot, payload, commander and bro
 are clients of the core. QGroundControl remains the tool for setup and calibration.
 
 This repository holds **phases 0–3** of the build plan (the single-operator MVP plus the data
-platform) and the first two rounds of **phase 4** (multi-operator). It contains:
+platform) and the first three rounds of **phase 4** (multi-operator and server). It contains:
 - the core service;
 - the pilot station;
 - mission templates with upload and read-back;
@@ -17,6 +17,7 @@ platform) and the first two rounds of **phase 4** (multi-operator). It contains:
 - fleet and maintenance tracking;
 - command handover between stations, a payload (camera) station, commander and viewer layouts;
 - encrypted station connections (HTTPS/WSS);
+- the operations server: records, flight logs and audit logs from every station, in PostgreSQL;
 - the simulation and link-fault tools.
 
 Verification status, including what is still open:
@@ -35,14 +36,16 @@ core/        Rust workspace (one crate per module, plan section 12)
   procedures/  YAML procedures, check expressions, overrides, launch gates
   records/     mission records in SQLite, FlightLens sync queue, fleet and maintenance
   whatnext/    failsafe outcomes from PX4 parameters through a versioned mapping
-  sync/        sync agent: flight logs to FlightLens, verdicts back into records
+  sync/        sync agents: flight logs to FlightLens; records, logs, audit to the ops server
+  tls/         TLS for the core and the server: certificates, listener, client trust
   alerts/      four alert levels, de-duplication, acknowledgement
   recorder/    hash-chained audit log, per-session tlog + events
   auth/        accounts (Argon2id), station-bound sessions
   api/         skywin-core binary: config, runtime, WebSocket API, CLI
+server/      skywin-server: operations server (PostgreSQL), station sync API, fleet
 clients/     npm workspace: shared/ (tokens, API client, map, HUD, alerts) and pilot/
 sim/         px4sim (simulated PX4 quad) and linkfault (loss/latency/drop proxy)
-config/      station.yaml, tiers.yaml, templates/, procedures/, px4-params/, maintenance.yaml
+config/      station.yaml, server.example.yaml, tiers.yaml, templates/, procedures/, px4-params/, maintenance.yaml
 docs/        ADRs and verification status
 ```
 
@@ -83,6 +86,25 @@ The core listens on 127.0.0.1 only, unless the station config has a TLS certific
 Then set `listen: 0.0.0.0:8710` and uncomment `tls:` in `config/station.yaml`. Trust
 `config/tls/cert.pem` on each station laptop, and check the fingerprint the core logs at start
 against the one the browser shows. Stations then open `https://<host>:8710`.
+
+## Operations server
+
+`skywin-server` keeps copies of every station's closed records, flight logs and audit log in
+PostgreSQL. Stations push to it whenever they can reach it; they fly without it.
+
+```
+copy config\server.example.yaml config\server.yaml      # then set database_url
+.\target\debug\skywin-server.exe tls self-signed --name ops.skywin.local --name 10.0.0.5
+.\target\debug\skywin-server.exe stations add field-station-1   # prints the sync key once
+.\target\debug\skywin-server.exe serve
+```
+
+On the station, save the key to `config/ops.key`, copy the server's `cert.pem` to
+`config/ops-server.pem`, and uncomment `ops_server:` in `config/station.yaml`. The Records tab
+shows whether everything has reached the server.
+
+Tests that need PostgreSQL use the portable EnterpriseDB build unpacked into `tools/pgsql`
+(git-ignored), or the binaries in `SKYWIN_PG_BIN`.
 
 ## Run against PX4 SITL or a real radio
 

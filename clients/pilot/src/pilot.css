@@ -532,3 +532,10 @@ a.verdict { text-decoration: underline; text-underline-offset: 3px; }
 .ov-progress { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--text-2); }
 .ov-progress .bar { flex: 1; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
 .ov-progress .bar > span { display: block; height: 100%; background: var(--route); }
+
+/* Operations server delivery (Records tab) */
+.ops-line { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 var(--sp-3); font-size: var(--fs-sm); color: var(--text-2); }
+.ops-line .icon { margin-top: 2px; }
+.ops-line.ok .icon { color: var(--ok); }
+.ops-line.warn { color: var(--text); }
+.ops-line.warn .icon { color: var(--warn); }

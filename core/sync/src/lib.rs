@@ -6,6 +6,8 @@
 //! Network failures retry with backoff, forever; only answers FlightLens gives as final
 //! (unsupported file, analysis failed) mark a log failed.
 
+pub mod ops;
+
 use serde::Deserialize;
 use serde_json::Value;
 use skywin_proto::api::SyncState;
@@ -51,6 +53,7 @@ fn backoff(cfg: Option<&FlightLensConfig>, attempts: u32) -> u64 {
 
 impl Agent {
     pub fn new(records: Arc<Mutex<Records>>, cfg: Option<FlightLensConfig>) -> Self {
+        skywin_tls::install_default_provider();
         let http = reqwest::Client::builder().timeout(Duration::from_secs(60)).build().expect("http client");
         Self { records, cfg, http }
     }

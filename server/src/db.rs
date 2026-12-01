@@ -1,0 +1,502 @@
+//! PostgreSQL store of the operations server. Each station's audit log is kept as an unbroken
+//! hash chain; closed records are immutable apart from their FlightLens analysis.
+
+use serde_json::{json, Value};
+use skywin_proto::api::{LogSync, RecordSummary};
+use skywin_recorder::AuditEntry;
+use tokio::sync::Mutex;
+use tokio_postgres::{Client, NoTls};
+
+pub type DbResult<T> = Result<T, DbError>;
+
+#[derive(Debug)]
+pub enum DbError {
+    /// The request contradicts what the server holds (changed record, broken chain).
+    Conflict(String),
+    NotFound(String),
+    /// Wrong station for this item.
+    Forbidden(String),
+    Pg(tokio_postgres::Error),
+}
+
+impl std::fmt::Display for DbError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Conflict(m) | Self::NotFound(m) | Self::Forbidden(m) => f.write_str(m),
+            Self::Pg(e) => write!(f, "database: {e}"),
+        }
+    }
+}
+
+impl From<tokio_postgres::Error> for DbError {
+    fn from(e: tokio_postgres::Error) -> Self {
+        Self::Pg(e)
+    }
+}
+
+const MIGRATIONS: &[&str] = &[
+    // 1: stations, audit, records, batteries, logs.
+    "CREATE TABLE stations (
+        name TEXT PRIMARY KEY,
+        key_sha256 TEXT NOT NULL,
+        created_utc_ms BIGINT NOT NULL,
+        last_seen_utc_ms BIGINT
+     );
+     CREATE TABLE audit (
+        station TEXT NOT NULL REFERENCES stations(name),
+        seq BIGINT NOT NULL,
+        t_utc_ms BIGINT NOT NULL,
+        kind TEXT NOT NULL,
+        username TEXT NOT NULL,
+        aircraft SMALLINT,
+        hash TEXT NOT NULL,
+        entry JSONB NOT NULL,
+        received_utc_ms BIGINT NOT NULL,
+        PRIMARY KEY (station, seq)
+     );
+     CREATE TABLE records (
+        id TEXT PRIMARY KEY,
+        station TEXT NOT NULL REFERENCES stations(name),
+        aircraft SMALLINT NOT NULL,
+        aircraft_name TEXT NOT NULL,
+        started_utc_ms BIGINT NOT NULL,
+        takeoff_utc_ms BIGINT,
+        landing_utc_ms BIGINT,
+        closed_utc_ms BIGINT NOT NULL,
+        flight_s DOUBLE PRECISION,
+        outcome TEXT,
+        body JSONB NOT NULL,
+        body_sha256 TEXT NOT NULL,
+        analysis JSONB,
+        received_utc_ms BIGINT NOT NULL
+     );
+     CREATE INDEX records_aircraft ON records (aircraft_name, closed_utc_ms);
+     CREATE TABLE record_batteries (
+        record_id TEXT NOT NULL REFERENCES records(id),
+        battery TEXT NOT NULL,
+        PRIMARY KEY (record_id, battery)
+     );
+     CREATE TABLE logs (
+        record_id TEXT PRIMARY KEY REFERENCES records(id),
+        sha256 TEXT NOT NULL,
+        size_bytes BIGINT NOT NULL,
+        path TEXT NOT NULL,
+        received_utc_ms BIGINT NOT NULL
+     );",
+];
+
+pub struct Db {
+    client: Mutex<Client>,
+}
+
+fn now() -> i64 {
+    skywin_proto::time::utc_ms() as i64
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// The immutable part of a closed record, and its fingerprint. The FlightLens analysis
+/// (`log`) arrives later and is stored separately.
+pub fn record_body(r: &RecordSummary) -> (Value, String) {
+    let mut body = r.clone();
+    body.log = None;
+    let v = serde_json::to_value(&body).expect("serialisable");
+    let sha = sha256_hex(&serde_json::to_vec(&v).expect("serialisable"));
+    (v, sha)
+}
+
+impl Db {
+    pub async fn connect(url: &str) -> anyhow::Result<Self> {
+        // The database sits next to the server (same host or Docker network), so no TLS here.
+        let (client, conn) = tokio_postgres::connect(url, NoTls).await.map_err(|e| anyhow::anyhow!("PostgreSQL at {}: {e}", redact(url)))?;
+        tokio::spawn(async move {
+            if let Err(e) = conn.await {
+                tracing::error!(error = %e, "PostgreSQL connection closed");
+            }
+        });
+        let db = Self { client: Mutex::new(client) };
+        db.migrate().await?;
+        Ok(db)
+    }
+
+    async fn migrate(&self) -> anyhow::Result<()> {
+        let mut c = self.client.lock().await;
+        c.batch_execute("CREATE TABLE IF NOT EXISTS schema_version (v INT NOT NULL)").await?;
+        let v: i32 = c.query_opt("SELECT v FROM schema_version", &[]).await?.map_or(0, |r| r.get(0));
+        if v as usize > MIGRATIONS.len() {
+            anyhow::bail!("database schema {v} is newer than this server ({}); upgrade the server", MIGRATIONS.len());
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(v as usize) {
+            let tx = c.transaction().await?;
+            tx.batch_execute(sql).await?;
+            tx.execute("DELETE FROM schema_version", &[]).await?;
+            tx.execute("INSERT INTO schema_version (v) VALUES ($1)", &[&((i + 1) as i32)]).await?;
+            tx.commit().await?;
+            tracing::info!(version = i + 1, "database schema migrated");
+        }
+        Ok(())
+    }
+
+    // ---- Stations --------------------------------------------------------------------------
+
+    /// Register a station and return its new sync key (shown once; only its hash is stored).
+    /// Re-registering replaces the key, e.g. after a lost laptop.
+    pub async fn add_station(&self, name: &str) -> DbResult<String> {
+        let mut raw = [0u8; 32];
+        getrandom::getrandom(&mut raw).expect("system randomness");
+        let key = hex::encode(raw);
+        self.client
+            .lock()
+            .await
+            .execute(
+                "INSERT INTO stations (name, key_sha256, created_utc_ms) VALUES ($1, $2, $3)
+                 ON CONFLICT (name) DO UPDATE SET key_sha256 = EXCLUDED.key_sha256",
+                &[&name, &sha256_hex(key.as_bytes()), &now()],
+            )
+            .await?;
+        Ok(key)
+    }
+
+    /// True when `key` is this station's current sync key. Records the contact.
+    pub async fn check_station(&self, name: &str, key: &str) -> DbResult<bool> {
+        let c = self.client.lock().await;
+        let row = c.query_opt("SELECT key_sha256 FROM stations WHERE name = $1", &[&name]).await?;
+        let ok = row.is_some_and(|r| r.get::<_, String>(0) == sha256_hex(key.as_bytes()));
+        if ok {
+            c.execute("UPDATE stations SET last_seen_utc_ms = $2 WHERE name = $1", &[&name, &now()]).await?;
+        }
+        Ok(ok)
+    }
+
+    pub async fn stations(&self) -> DbResult<Value> {
+        let rows = self
+            .client
+            .lock()
+            .await
+            .query(
+                "SELECT s.name, s.created_utc_ms, s.last_seen_utc_ms,
+                        (SELECT COUNT(*) FROM audit a WHERE a.station = s.name),
+                        (SELECT COUNT(*) FROM records r WHERE r.station = s.name)
+                 FROM stations s ORDER BY s.name",
+                &[],
+            )
+            .await?;
+        Ok(Value::Array(
+            rows.iter()
+                .map(|r| {
+                    json!({
+                        "name": r.get::<_, String>(0),
+                        "created_utc_ms": r.get::<_, i64>(1),
+                        "last_seen_utc_ms": r.get::<_, Option<i64>>(2),
+                        "audit_entries": r.get::<_, i64>(3),
+                        "records": r.get::<_, i64>(4),
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    // ---- Audit ------------------------------------------------------------------------------
+
+    /// How much of this station's chain the server holds: (entries, last hash).
+    pub async fn audit_position(&self, station: &str) -> DbResult<(u64, String)> {
+        let c = self.client.lock().await;
+        let row = c.query_opt("SELECT seq, hash FROM audit WHERE station = $1 ORDER BY seq DESC LIMIT 1", &[&station]).await?;
+        Ok(match row {
+            Some(r) => (r.get::<_, i64>(0) as u64 + 1, r.get(1)),
+            None => (0, skywin_recorder::GENESIS.to_string()),
+        })
+    }
+
+    /// Extend the station's chain. Every entry must follow the last one held and be unedited;
+    /// otherwise nothing is stored.
+    pub async fn append_audit(&self, station: &str, entries: &[AuditEntry]) -> DbResult<(u64, String)> {
+        let (mut count, mut last) = self.audit_position(station).await?;
+        // A batch the server already has (lost answer, retry) is accepted as is.
+        let skip = entries.iter().take_while(|e| e.seq < count).count();
+        for e in &entries[..skip] {
+            let c = self.client.lock().await;
+            let held: Option<String> = c
+                .query_opt("SELECT hash FROM audit WHERE station = $1 AND seq = $2", &[&station, &(e.seq as i64)])
+                .await?
+                .map(|r| r.get(0));
+            if held.as_deref() != Some(e.hash.as_str()) {
+                return Err(DbError::Conflict(format!("audit entry {} differs from the copy the server holds", e.seq)));
+            }
+        }
+        let mut c = self.client.lock().await;
+        let tx = c.transaction().await?;
+        let received = now();
+        for e in &entries[skip..] {
+            skywin_recorder::check_next(&last, count, e).map_err(|m| DbError::Conflict(format!("audit chain broken: {m}")))?;
+            tx.execute(
+                "INSERT INTO audit (station, seq, t_utc_ms, kind, username, aircraft, hash, entry, received_utc_ms)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                &[
+                    &station,
+                    &(e.seq as i64),
+                    &(e.t_utc_ms as i64),
+                    &e.kind,
+                    &e.actor.username,
+                    &e.aircraft.map(|a| a as i16),
+                    &e.hash,
+                    &serde_json::to_value(e).expect("serialisable"),
+                    &received,
+                ],
+            )
+            .await?;
+            count += 1;
+            last = e.hash.clone();
+        }
+        tx.commit().await?;
+        Ok((count, last))
+    }
+
+    pub async fn audit(&self, station: &str, from: u64, limit: i64) -> DbResult<Vec<Value>> {
+        let rows = self
+            .client
+            .lock()
+            .await
+            .query(
+                "SELECT entry FROM audit WHERE station = $1 AND seq >= $2 ORDER BY seq LIMIT $3",
+                &[&station, &(from as i64), &limit],
+            )
+            .await?;
+        Ok(rows.iter().map(|r| r.get(0)).collect())
+    }
+
+    // ---- Records ----------------------------------------------------------------------------
+
+    /// Store a closed record from `station`. The same record again is fine (retries); a
+    /// different one under the same id is refused, because closed records never change.
+    pub async fn put_record(&self, station: &str, r: &RecordSummary) -> DbResult<bool> {
+        if r.station != station {
+            return Err(DbError::Forbidden(format!("record {} belongs to station {}, not {station}", r.id, r.station)));
+        }
+        let Some(closed) = r.closed_utc_ms else {
+            return Err(DbError::Conflict(format!("record {} is still open; only closed records are synced", r.id)));
+        };
+        let (body, sha) = record_body(r);
+        let analysis = r.log.as_ref().map(|l| serde_json::to_value(l).expect("serialisable"));
+        let mut c = self.client.lock().await;
+        let held: Option<String> = c.query_opt("SELECT body_sha256 FROM records WHERE id = $1", &[&r.id]).await?.map(|x| x.get(0));
+        if let Some(h) = held {
+            if h != sha {
+                return Err(DbError::Conflict(format!("record {} differs from the copy the server holds; closed records never change", r.id)));
+            }
+            if analysis.is_some() {
+                c.execute("UPDATE records SET analysis = $2 WHERE id = $1", &[&r.id, &analysis]).await?;
+            }
+            return Ok(false);
+        }
+        let tx = c.transaction().await?;
+        tx.execute(
+            "INSERT INTO records (id, station, aircraft, aircraft_name, started_utc_ms, takeoff_utc_ms, landing_utc_ms,
+                                  closed_utc_ms, flight_s, outcome, body, body_sha256, analysis, received_utc_ms)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            &[
+                &r.id,
+                &station,
+                &(r.aircraft as i16),
+                &r.aircraft_name,
+                &(r.started_utc_ms as i64),
+                &r.takeoff_utc_ms.map(|t| t as i64),
+                &r.landing_utc_ms.map(|t| t as i64),
+                &(closed as i64),
+                &r.flight_duration_s.map(f64::from),
+                &r.outcome.map(|o| serde_json::to_value(o).expect("serialisable").as_str().unwrap_or("").to_string()),
+                &body,
+                &sha,
+                &analysis,
+                &now(),
+            ],
+        )
+        .await?;
+        for b in &r.batteries {
+            tx.execute("INSERT INTO record_batteries (record_id, battery) VALUES ($1, $2) ON CONFLICT DO NOTHING", &[&r.id, b]).await?;
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn record_station(&self, id: &str) -> DbResult<String> {
+        self.client
+            .lock()
+            .await
+            .query_opt("SELECT station FROM records WHERE id = $1", &[&id])
+            .await?
+            .map(|r| r.get(0))
+            .ok_or_else(|| DbError::NotFound(format!("no record {id} on the server yet; send the record first")))
+    }
+
+    async fn own_record(&self, station: &str, id: &str) -> DbResult<()> {
+        let owner = self.record_station(id).await?;
+        if owner != station {
+            return Err(DbError::Forbidden(format!("record {id} belongs to station {owner}")));
+        }
+        Ok(())
+    }
+
+    pub async fn put_analysis(&self, station: &str, id: &str, a: &LogSync) -> DbResult<()> {
+        self.own_record(station, id).await?;
+        let v = serde_json::to_value(a).expect("serialisable");
+        self.client.lock().await.execute("UPDATE records SET analysis = $2 WHERE id = $1", &[&id, &v]).await?;
+        Ok(())
+    }
+
+    /// The log already held for this record, if any: (sha256, path).
+    pub async fn log(&self, id: &str) -> DbResult<Option<(String, String)>> {
+        Ok(self
+            .client
+            .lock()
+            .await
+            .query_opt("SELECT sha256, path FROM logs WHERE record_id = $1", &[&id])
+            .await?
+            .map(|r| (r.get(0), r.get(1))))
+    }
+
+    pub async fn check_log_owner(&self, station: &str, id: &str) -> DbResult<()> {
+        self.own_record(station, id).await
+    }
+
+    pub async fn put_log(&self, id: &str, sha: &str, size: u64, path: &str) -> DbResult<()> {
+        self.client
+            .lock()
+            .await
+            .execute(
+                "INSERT INTO logs (record_id, sha256, size_bytes, path, received_utc_ms) VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (record_id) DO NOTHING",
+                &[&id, &sha, &(size as i64), &path, &now()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn records(&self, station: Option<&str>, aircraft: Option<&str>, limit: i64) -> DbResult<Vec<Value>> {
+        let rows = self
+            .client
+            .lock()
+            .await
+            .query(
+                "SELECT r.id, r.station, r.aircraft_name, r.started_utc_ms, r.takeoff_utc_ms, r.closed_utc_ms, r.flight_s,
+                        r.outcome, r.analysis->>'verdict', r.analysis->>'state', l.sha256 IS NOT NULL
+                 FROM records r LEFT JOIN logs l ON l.record_id = r.id
+                 WHERE ($1::TEXT IS NULL OR r.station = $1) AND ($2::TEXT IS NULL OR r.aircraft_name = $2)
+                 ORDER BY r.closed_utc_ms DESC LIMIT $3",
+                &[&station, &aircraft, &limit],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "id": r.get::<_, String>(0),
+                    "station": r.get::<_, String>(1),
+                    "aircraft_name": r.get::<_, String>(2),
+                    "started_utc_ms": r.get::<_, i64>(3),
+                    "takeoff_utc_ms": r.get::<_, Option<i64>>(4),
+                    "closed_utc_ms": r.get::<_, i64>(5),
+                    "flight_s": r.get::<_, Option<f64>>(6),
+                    "outcome": r.get::<_, Option<String>>(7),
+                    "verdict": r.get::<_, Option<String>>(8),
+                    "analysis_state": r.get::<_, Option<String>>(9),
+                    "has_log": r.get::<_, bool>(10),
+                })
+            })
+            .collect())
+    }
+
+    pub async fn record(&self, id: &str) -> DbResult<Value> {
+        let row = self
+            .client
+            .lock()
+            .await
+            .query_opt(
+                "SELECT r.body, r.analysis, r.received_utc_ms, l.sha256, l.size_bytes
+                 FROM records r LEFT JOIN logs l ON l.record_id = r.id WHERE r.id = $1",
+                &[&id],
+            )
+            .await?
+            .ok_or_else(|| DbError::NotFound(format!("no record {id}")))?;
+        let mut body: Value = row.get(0);
+        body["log"] = row.get::<_, Option<Value>>(1).unwrap_or(Value::Null);
+        Ok(json!({
+            "record": body,
+            "received_utc_ms": row.get::<_, i64>(2),
+            "log_file": row.get::<_, Option<String>>(3).map(|sha| json!({"sha256": sha, "size_bytes": row.get::<_, Option<i64>>(4)})),
+        }))
+    }
+
+    /// Flights, hours and the last verdict per aircraft, and cycles per battery, over every
+    /// station's records.
+    pub async fn fleet(&self) -> DbResult<Value> {
+        let c = self.client.lock().await;
+        let aircraft = c
+            .query(
+                "SELECT aircraft_name, COUNT(*) FILTER (WHERE takeoff_utc_ms IS NOT NULL), COALESCE(SUM(flight_s), 0),
+                        MAX(closed_utc_ms), ARRAY_AGG(DISTINCT station),
+                        (SELECT r2.analysis->>'verdict' FROM records r2 WHERE r2.aircraft_name = r.aircraft_name
+                           AND r2.analysis->>'verdict' IS NOT NULL ORDER BY r2.closed_utc_ms DESC LIMIT 1)
+                 FROM records r GROUP BY aircraft_name ORDER BY aircraft_name",
+                &[],
+            )
+            .await?;
+        let batteries = c
+            .query(
+                "SELECT b.battery, COUNT(*) FILTER (WHERE r.takeoff_utc_ms IS NOT NULL), MAX(r.closed_utc_ms)
+                 FROM record_batteries b JOIN records r ON r.id = b.record_id GROUP BY b.battery ORDER BY b.battery",
+                &[],
+            )
+            .await?;
+        Ok(json!({
+            "aircraft": aircraft.iter().map(|r| json!({
+                "name": r.get::<_, String>(0),
+                "flights": r.get::<_, i64>(1),
+                "flight_hours": r.get::<_, f64>(2) / 3600.0,
+                "last_flight_utc_ms": r.get::<_, Option<i64>>(3),
+                "stations": r.get::<_, Vec<String>>(4),
+                "last_verdict": r.get::<_, Option<String>>(5),
+            })).collect::<Vec<_>>(),
+            "batteries": batteries.iter().map(|r| json!({
+                "id": r.get::<_, String>(0),
+                "cycles": r.get::<_, i64>(1),
+                "last_used_utc_ms": r.get::<_, Option<i64>>(2),
+            })).collect::<Vec<_>>(),
+        }))
+    }
+}
+
+/// Hide the password in a connection string for logs and errors.
+pub fn redact(url: &str) -> String {
+    match (url.find("://"), url.rfind('@')) {
+        (Some(s), Some(at)) if at > s => {
+            let creds = &url[s + 3..at];
+            match creds.split_once(':') {
+                Some((user, _)) => format!("{}{user}:***{}", &url[..s + 3], &url[at..]),
+                None => url.to_string(),
+            }
+        }
+        // key=value form: hide password=...
+        _ => url
+            .split_whitespace()
+            .map(|kv| if kv.to_ascii_lowercase().starts_with("password=") { "password=***" } else { kv })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwords_never_logged() {
+        assert_eq!(redact("postgres://skywin:s3cret@db:5432/skywin"), "postgres://skywin:***@db:5432/skywin");
+        assert_eq!(redact("postgres://skywin@db/skywin"), "postgres://skywin@db/skywin");
+        assert_eq!(redact("host=db user=skywin"), "host=db user=skywin");
+        assert_eq!(redact("host=db user=skywin password=s3cret"), "host=db user=skywin password=***");
+    }
+}

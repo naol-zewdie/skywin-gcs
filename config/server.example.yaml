@@ -1,0 +1,22 @@
+# Skywin operations server (skywin-server). Copy to config/server.yaml and adjust.
+#
+#   skywin-server tls self-signed --name ops.skywin.local --name 10.0.0.5
+#   skywin-server stations add field-station-1      # prints the station's sync key once
+#   skywin-server users add ops1 --name "Ops Officer" --role observer
+#   skywin-server serve
+
+# Stations and the operations centre connect here. Beyond localhost it needs tls.
+listen: 0.0.0.0:8720
+tls:
+  cert: config/tls-server/cert.pem
+  key: config/tls-server/key.pem
+
+# PostgreSQL next to the server (same host or Docker network). Keep the password out of git:
+# this file is an example; the real config/server.yaml is not committed.
+database_url: postgres://skywin:CHANGE-ME@127.0.0.1:5432/skywin
+
+# Flight logs, one folder per station.
+data_dir: data-server
+
+# Operations-centre accounts (same format as the core's users.yaml).
+users_file: data-server/users.yaml

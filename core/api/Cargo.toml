@@ -34,14 +34,14 @@ tower-http = { version = "0.6", features = ["fs"] }
 clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 getrandom = "0.2"
-# TLS (SE-04). ring instead of aws-lc-rs: it builds with the GNU toolchain, no cmake or NASM.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
-sha2 = "0.10"
+skywin-tls.workspace = true
 hex = "0.4"
 
 [dev-dependencies]
+rustls.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+skywin-server = { path = "../../server" }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 skywin-px4sim = { path = "../../sim/px4sim" }
 skywin-linkfault = { path = "../../sim/linkfault" }
 tokio-tungstenite = "0.28"

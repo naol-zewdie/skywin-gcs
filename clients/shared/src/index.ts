@@ -47,6 +47,7 @@ export type { MaintenanceItem } from "./schema/MaintenanceItem";
 export type { LogSync } from "./schema/LogSync";
 export type { SyncState } from "./schema/SyncState";
 export type { Poi } from "./schema/Poi";
+export type { OpsSyncStatus } from "./schema/OpsSyncStatus";
 export type { GimbalState } from "./schema/GimbalState";
 export type { PayloadCommand } from "./schema/PayloadCommand";
 export type { AuthorityTransfer } from "./schema/AuthorityTransfer";

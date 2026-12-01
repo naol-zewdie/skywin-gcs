@@ -5,7 +5,7 @@
 
 pub mod config;
 mod ops;
-pub mod tls;
+pub use skywin_tls as tls;
 mod ws;
 
 use anyhow::Context;
@@ -64,6 +64,8 @@ pub struct App {
     // Phase 4
     /// Points of interest, shared by every station.
     pub pois: Mutex<Vec<skywin_proto::api::Poi>>,
+    /// Delivery to the operations server, shown in every snapshot (`None` = not configured).
+    pub ops_status: Arc<Mutex<Option<skywin_proto::api::OpsSyncStatus>>>,
     /// Mission-protocol messages from aircraft, for upload and read-back.
     pub mission_tx: broadcast::Sender<(u8, MavMessage)>,
     /// One mission transfer at a time per aircraft.
@@ -250,6 +252,7 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         px4_maps,
         maintenance,
         pois: Mutex::new(Vec::new()),
+        ops_status: Arc::new(Mutex::new(None)),
         mission_tx,
         mission_locks: Mutex::new(HashMap::new()),
         pending: Mutex::new(HashMap::new()),
@@ -268,7 +271,14 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     app.publish_alerts();
 
     // Sync agent: queued flight logs to FlightLens, verdicts back into records (DP-02).
-    tokio::spawn(skywin_sync::Agent::new(records, app.cfg.flightlens.clone()).run());
+    tokio::spawn(skywin_sync::Agent::new(records.clone(), app.cfg.flightlens.clone()).run());
+
+    // Operations server: closed records, analyses, flight logs and the audit log, whenever it
+    // is reachable (phase 4). A bad configuration stops the core at start, not mid-flight.
+    if let Some(ops) = app.cfg.ops_server.clone() {
+        let agent = skywin_sync::ops::OpsAgent::new(records, app.cfg.audit_path(), &app.cfg.station_name, ops, app.ops_status.clone())?;
+        tokio::spawn(agent.run());
+    }
 
     // Parameter reader: the failsafe parameters and PX4 version the what-next engine needs.
     // These are read-only queries; they never change anything on the aircraft.
@@ -512,6 +522,6 @@ fn state_tick(app: &App) {
         }
     }
     let pois = app.pois.lock().unwrap().clone();
-    let snap = ServerMsg::Snapshot { snapshot: Snapshot { t_utc_ms: utc, aircraft, links, pois } };
+    let snap = ServerMsg::Snapshot { snapshot: Snapshot { t_utc_ms: utc, aircraft, links, pois, ops_sync: app.ops_status.lock().unwrap().clone() } };
     app.snapshot.send_replace(serde_json::to_string(&snap).expect("serialisable").into());
 }

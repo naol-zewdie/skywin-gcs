@@ -53,7 +53,7 @@ pub struct AuditEntry {
 }
 
 impl AuditEntry {
-    fn compute_hash(&self) -> String {
+    pub fn compute_hash(&self) -> String {
         let mut unhashed = self.clone();
         unhashed.hash = String::new();
         let body = serde_json::to_string(&unhashed).expect("serialisable");
@@ -114,6 +114,47 @@ impl AuditLog {
         self.next_seq += 1;
         Ok(e)
     }
+}
+
+/// Check that `e` is the entry that follows `prev_hash` at position `seq` and has not been
+/// edited. The operations server uses this to extend a station's chain one entry at a time.
+pub fn check_next(prev_hash: &str, seq: u64, e: &AuditEntry) -> Result<(), String> {
+    if e.seq != seq {
+        return Err(format!("sequence {} where {seq} was expected", e.seq));
+    }
+    if e.prev_hash != prev_hash {
+        return Err(format!("entry {seq} does not follow the previous hash"));
+    }
+    if e.compute_hash() != e.hash {
+        return Err(format!("entry {seq} hash mismatch (edited?)"));
+    }
+    Ok(())
+}
+
+/// Entries from position `from` on (at most `max`), as stored: for sync to the server.
+pub fn read_from(path: &Path, from: u64, max: usize) -> Result<Vec<AuditEntry>, RecordError> {
+    let f = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(RecordError::Io(path.into(), e)),
+    };
+    let mut out = Vec::new();
+    for line in BufReader::new(f).lines() {
+        let line = line.map_err(|e| RecordError::Io(path.into(), e))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        // A line the core is still writing does not parse yet: stop there, it comes next time.
+        // (A damaged line also stops delivery; the server then reports the gap.)
+        let Ok(e) = serde_json::from_str::<AuditEntry>(&line) else { break };
+        if e.seq >= from {
+            out.push(e);
+            if out.len() >= max {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Verify the whole chain. Returns the last hash and the number of entries.

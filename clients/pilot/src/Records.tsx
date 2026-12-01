@@ -1,7 +1,7 @@
 // Mission records (DP-01): the list, and the post-flight summary of one record.
 
-import type { RecordListItem, RecordSummary } from "@skywin/shared";
-import { Icon, distance, utcClock } from "@skywin/shared";
+import type { OpsSyncStatus, RecordListItem, RecordSummary } from "@skywin/shared";
+import { Icon, age, distance, utcClock } from "@skywin/shared";
 
 function date(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
@@ -22,7 +22,33 @@ const SYNC: Record<string, string> = {
   failed: "FlightLens could not analyse it",
 };
 
-export function RecordList({ records, onOpen, onRefresh }: { records: RecordListItem[] | null; onOpen: (id: string) => void; onRefresh: () => void }) {
+/** One line on how far this station's records have reached the operations server. */
+export function opsLine(o: OpsSyncStatus, now: number): { tone: "ok" | "warn" | "dim"; text: string } {
+  const waiting = o.pending_records > 0 ? `${o.pending_records} record${o.pending_records === 1 ? "" : "s"} waiting` : null;
+  if (o.reachable === null) return { tone: "dim", text: "Operations server: first sync pending" };
+  if (!o.reachable) {
+    const since = o.last_ok_utc_ms !== null ? `, last sync ${age(now - o.last_ok_utc_ms)} ago` : "";
+    return { tone: "warn", text: `Operations server not reachable${since}. ${waiting ?? "Nothing waiting"}; sent automatically when it is back.` };
+  }
+  if (o.last_error) return { tone: "warn", text: `Operations server refused something: ${o.last_error}` };
+  if (o.pending_records > 0) return { tone: "dim", text: `Operations server: sending ${o.pending_records} record${o.pending_records === 1 ? "" : "s"}…` };
+  if (o.audit_behind) return { tone: "dim", text: "Operations server: sending the audit log…" };
+  if (o.audit_behind === null) return { tone: "dim", text: "Operations server: checking the audit log…" };
+  return { tone: "ok", text: "Operations server: up to date" };
+}
+
+export function RecordList({
+  records,
+  ops,
+  onOpen,
+  onRefresh,
+}: {
+  records: RecordListItem[] | null;
+  ops?: OpsSyncStatus | null;
+  onOpen: (id: string) => void;
+  onRefresh: () => void;
+}) {
+  const line = ops ? opsLine(ops, Date.now()) : null;
   return (
     <section className="rail-section">
       <div className="section-head">
@@ -31,6 +57,12 @@ export function RecordList({ records, onOpen, onRefresh }: { records: RecordList
           Refresh
         </button>
       </div>
+      {line && (
+        <p className={`ops-line ${line.tone}`} role="status" title={ops?.url}>
+          <Icon name={line.tone === "ok" ? "check" : line.tone === "warn" ? "triangle" : "signal"} size={14} />
+          <span>{line.text}</span>
+        </p>
+      )}
       {records === null ? (
         <p className="dim small">Loading…</p>
       ) : records.length === 0 ? (

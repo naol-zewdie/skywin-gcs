@@ -14,7 +14,7 @@ use std::path::Path;
 
 pub type Result<T> = std::result::Result<T, String>;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 fn err(e: rusqlite::Error) -> String {
     format!("record store: {e}")
@@ -35,6 +35,26 @@ pub struct NewRecord<'a> {
 
 pub struct Records {
     conn: Connection,
+}
+
+/// A closed record's outstanding deliveries to the operations server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpsJob {
+    pub record_id: String,
+    /// The record itself has not reached the server.
+    pub body: bool,
+    /// A FlightLens analysis the server has not seen (its change key).
+    pub analysis: Option<String>,
+    /// The flight log has not reached the server.
+    pub log: Option<OpsLog>,
+    pub attempts: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpsLog {
+    pub path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
 }
 
 fn outcome_str(o: MissionOutcome) -> &'static str {
@@ -156,6 +176,23 @@ impl Records {
                     t_utc_ms INTEGER NOT NULL
                  );
                  PRAGMA user_version = 2;",
+            )
+            .map_err(err)?;
+        }
+        if v < 3 {
+            // Phase 4: what each closed record has delivered to the operations server.
+            conn.execute_batch(
+                "CREATE TABLE ops_sync (
+                    record_id TEXT PRIMARY KEY REFERENCES records(id),
+                    body_sent INTEGER NOT NULL DEFAULT 0,
+                    analysis_sent TEXT,
+                    log_sent INTEGER NOT NULL DEFAULT 0,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_try_utc_ms INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    updated_utc_ms INTEGER NOT NULL DEFAULT 0
+                 );
+                 PRAGMA user_version = 3;",
             )
             .map_err(err)?;
         }
@@ -524,6 +561,86 @@ impl Records {
             .map_err(err)
     }
 
+    // ---- Operations server sync (phase 4) ----------------------------------------------------
+
+    /// Closed records with something the operations server does not have yet, whose retry
+    /// time has come: the record itself, a newer FlightLens analysis, or the flight log.
+    pub fn ops_due(&self, now: u64) -> Result<Vec<OpsJob>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT r.id, COALESCE(o.body_sent, 0), o.analysis_sent, COALESCE(o.log_sent, 0), COALESCE(o.attempts, 0),
+                        y.state || '|' || COALESCE(y.verdict, '') || '|' || COALESCE(y.score, '') || '|' || COALESCE(y.problems, '')
+                            || '|' || COALESCE(y.attentions, '') || '|' || COALESCE(y.report_url, ''),
+                        y.path, y.sha256, y.size_bytes
+                 FROM records r
+                 LEFT JOIN ops_sync o ON o.record_id = r.id
+                 LEFT JOIN sync y ON y.record_id = r.id
+                 WHERE r.closed_utc_ms IS NOT NULL AND COALESCE(o.next_try_utc_ms, 0) <= ?1
+                 ORDER BY r.closed_utc_ms",
+            )
+            .map_err(err)?;
+        let rows = st
+            .query_map([now as i64], |r| {
+                let body_sent: i64 = r.get(1)?;
+                let analysis_sent: Option<String> = r.get(2)?;
+                let log_sent: i64 = r.get(3)?;
+                let analysis_now: Option<String> = r.get(5)?;
+                let path: Option<String> = r.get(6)?;
+                let sha: Option<String> = r.get(7)?;
+                let size: Option<i64> = r.get(8)?;
+                Ok(OpsJob {
+                    record_id: r.get(0)?,
+                    body: body_sent == 0,
+                    analysis: analysis_now.filter(|k| Some(k) != analysis_sent.as_ref()),
+                    log: match (log_sent, path, sha, size) {
+                        (0, Some(p), Some(s), Some(n)) => Some(OpsLog { path: p, sha256: s, size_bytes: n as u64 }),
+                        _ => None,
+                    },
+                    attempts: r.get::<_, i64>(4)? as u32,
+                })
+            })
+            .map_err(err)?;
+        let all = rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)?;
+        Ok(all.into_iter().filter(|j| j.body || j.analysis.is_some() || j.log.is_some()).collect())
+    }
+
+    fn ops_upsert(&self, record: &str, set: &str, extra: &[&dyn rusqlite::ToSql]) -> Result<()> {
+        let now = skywin_proto::time::utc_ms() as i64;
+        self.conn
+            .execute("INSERT OR IGNORE INTO ops_sync (record_id, updated_utc_ms) VALUES (?1, ?2)", params![record, now])
+            .map_err(err)?;
+        let mut all: Vec<&dyn rusqlite::ToSql> = vec![&record, &now];
+        all.extend_from_slice(extra);
+        let sql = format!("UPDATE ops_sync SET {set}, updated_utc_ms = ?2 WHERE record_id = ?1");
+        self.conn.execute(&sql, rusqlite::params_from_iter(all)).map(|_| ()).map_err(err)
+    }
+
+    /// The server has the record body.
+    pub fn ops_body_sent(&self, record: &str) -> Result<()> {
+        self.ops_upsert(record, "body_sent = 1, attempts = 0, next_try_utc_ms = 0, last_error = NULL", &[])
+    }
+
+    /// The server has this version of the FlightLens analysis.
+    pub fn ops_analysis_sent(&self, record: &str, key: &str) -> Result<()> {
+        self.ops_upsert(record, "analysis_sent = ?3, attempts = 0, next_try_utc_ms = 0, last_error = NULL", &[&key])
+    }
+
+    /// The server has the flight log (hash checked on arrival).
+    pub fn ops_log_sent(&self, record: &str) -> Result<()> {
+        self.ops_upsert(record, "log_sent = 1, attempts = 0, next_try_utc_ms = 0, last_error = NULL", &[])
+    }
+
+    /// Something failed: try this record again at `next_try`.
+    pub fn ops_retry(&self, record: &str, error: &str, next_try: u64) -> Result<()> {
+        self.ops_upsert(record, "attempts = attempts + 1, last_error = ?3, next_try_utc_ms = ?4", &[&error, &(next_try as i64)])
+    }
+
+    /// Closed records the server does not fully have yet (whatever their retry time).
+    pub fn ops_pending(&self) -> Result<u32> {
+        Ok(self.ops_due(u64::MAX / 2)?.len() as u32)
+    }
+
     // ---- Batteries and maintenance (DP-03, DP-04) -------------------------------------------
 
     pub fn add_battery(&self, record: &str, battery: &str) -> Result<()> {
@@ -635,6 +752,40 @@ mod tests {
 
         let list = r.list().unwrap();
         assert_eq!((list.len(), list[0].overrides), (1, 1));
+    }
+
+    #[test]
+    fn operations_server_queue() {
+        let r = Records::in_memory().unwrap();
+        new(&r);
+        // Open records are never sent.
+        assert!(r.ops_due(10).unwrap().is_empty());
+        r.close("R1", MissionOutcome::Completed, None, "p1", 5000).unwrap();
+        let j = &r.ops_due(10).unwrap()[0];
+        assert!(j.body && j.analysis.is_none() && j.log.is_none());
+
+        // The log is queued for FlightLens: the server needs it and the analysis state too.
+        r.enqueue_log("R1", "data/records/R1.tlog", "ab12", 2048).unwrap();
+        let j = r.ops_due(10).unwrap().remove(0);
+        assert_eq!(j.log.as_ref().map(|l| l.size_bytes), Some(2048));
+        let key = j.analysis.clone().unwrap();
+        assert!(key.starts_with("queued|"), "{key}");
+
+        // A failure postpones the record; nothing is due until the retry time.
+        r.ops_retry("R1", "server not reachable", 60_000).unwrap();
+        assert!(r.ops_due(59_999).unwrap().is_empty());
+        assert_eq!(r.ops_pending().unwrap(), 1);
+        r.ops_body_sent("R1").unwrap();
+        r.ops_analysis_sent("R1", &key).unwrap();
+        r.ops_log_sent("R1").unwrap();
+        assert!(r.ops_due(10).unwrap().is_empty());
+        assert_eq!(r.ops_pending().unwrap(), 0);
+
+        // A new FlightLens verdict is due again, alone.
+        r.sync_done("R1", Some("ok"), Some(92), Some(0), Some(1), "http://fl/flights/1").unwrap();
+        let j = r.ops_due(10).unwrap().remove(0);
+        assert!(!j.body && j.log.is_none());
+        assert!(j.analysis.unwrap().starts_with("done|ok|92|"));
     }
 
     #[test]

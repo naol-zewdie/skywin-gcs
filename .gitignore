@@ -6,4 +6,10 @@ dist/
 .env
 # Station TLS keys stay on the station (SE-04).
 /config/tls/
+/config/tls-server/
+/config/ops.key
+/config/server.yaml
+/data-server/
 __pycache__/
+# Local tools (portable PostgreSQL for the operations server tests/demo).
+/tools/

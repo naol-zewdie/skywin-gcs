@@ -24,6 +24,14 @@ maintenance_file: config/maintenance.yaml # maintenance rules (DP-03)
 flightlens:
   url: http://127.0.0.1:3001
   poll_s: 5
+# Operations server (phase 4): closed records, FlightLens results, flight logs and the audit
+# log are copied there whenever it is reachable. Optional; the station flies without it.
+# Register the station on the server (`skywin-server stations add field-station-1`), save the
+# key it prints in the key_file, and copy the server's cert.pem here as ca_file.
+# ops_server:
+#   url: https://ops.skywin.local:8720
+#   key_file: config/ops.key
+#   ca_file: config/ops-server.pem
 static_dir: clients/pilot/dist  # built pilot station served at /
 
 # Command authority is kept this long when the holder's client disconnects (crash, reboot).

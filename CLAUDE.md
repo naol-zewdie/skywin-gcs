@@ -16,6 +16,10 @@
   the aircraft and never need flight authority; flight commands never use camera authority.
 - Clients reach the core over the network only with TLS. `Config::validate` refuses a non-local
   `listen` without `tls`; never weaken that check. Keys in `config/tls/` are never committed.
+- The operations server only receives copies. It never talks to aircraft and never commands;
+  stations must fly with it unreachable. Every sync upload stays idempotent. Closed records
+  never change on the server, and audit entries are stored only if they continue the station's
+  hash chain (`skywin_recorder::check_next`).
 - Station profiles (pilot, payload, commander, viewer) are layouts, not permissions. The core
   checks every request by role and authority whatever layout sent it.
 - Procedure checks treat a missing or stale value as unknown, never as a pass. Mission
@@ -36,6 +40,11 @@
   Never edit `clients/shared/src/schema/` by hand.
 - Clients use only tokens from `clients/shared/src/tokens.css`.
 - Status never relies on colour alone: pair it with a shape and text.
+
+## Tests that need PostgreSQL
+- `server::testing::TempPg` starts a throwaway cluster from `tools/pgsql/bin` (portable
+  EnterpriseDB build, git-ignored) or `SKYWIN_PG_BIN`. Without one, those tests print `SKIPPED`.
+- Never capture `pg_ctl start` output with pipes: the server inherits them and the call hangs.
 
 ## Build (Windows)
 - Toolchain: `stable-x86_64-pc-windows-gnu` plus WinLibs MinGW. Dot-source `scripts/env.ps1`,

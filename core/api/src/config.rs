@@ -35,6 +35,10 @@ pub struct Config {
     /// FlightLens server for automatic log analysis (DP-02). Logs queue until it is reachable.
     #[serde(default)]
     pub flightlens: Option<skywin_sync::FlightLensConfig>,
+    /// Operations server for records, logs and the audit log (phase 4). Optional: the station
+    /// flies without it and catches up when it is reachable.
+    #[serde(default)]
+    pub ops_server: Option<skywin_sync::ops::OpsServerConfig>,
     #[serde(default)]
     pub alerts: AlertConfig,
     /// Built pilot station to serve at `/` (optional).
@@ -63,13 +67,7 @@ pub struct TlsConfig {
     pub key: PathBuf,
 }
 
-/// True when `listen` only accepts connections from this machine.
-pub fn listen_is_local(listen: &str) -> bool {
-    if let Ok(a) = listen.parse::<std::net::SocketAddr>() {
-        return a.ip().is_loopback();
-    }
-    listen.rsplit_once(':').is_some_and(|(host, _)| host.eq_ignore_ascii_case("localhost"))
-}
+pub use skywin_tls::listen_is_local;
 
 fn default_grace() -> u64 { 15 }
 fn default_templates() -> PathBuf { "config/templates".into() }
@@ -104,6 +102,9 @@ impl Config {
                  create a certificate with `skywin-core tls self-signed`, or listen on 127.0.0.1",
                 self.listen
             );
+        }
+        if let Some(o) = &self.ops_server {
+            o.validate()?;
         }
         if !skywin_auth::valid_station(&self.station_name) {
             anyhow::bail!("station_name must be 1-32 letters, digits, '-' or '_'");

@@ -447,7 +447,7 @@ export function App() {
               }}
             />
           ) : tab === "records" ? (
-            <RecordList records={records} onOpen={(id) => void openRecord(id)} onRefresh={() => void loadRecords()} />
+            <RecordList records={records} ops={snapshot?.ops_sync} onOpen={(id) => void openRecord(id)} onRefresh={() => void loadRecords()} />
           ) : tab === "overview" ? (
             <>
               <Overview aircraft={aircraftList} selected={a?.system_id ?? null} onSelect={setSelected} />
