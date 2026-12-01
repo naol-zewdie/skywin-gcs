@@ -53,9 +53,13 @@ views. Stations must fly without it (NF-06). The plan allows Rust or Python (Fas
   it (same host or Docker network).
 - **Logs are held in memory.** A log upload is limited to 1 GiB and is held in memory while
   it is checked. Streaming can come later if logs grow.
+- **Maintenance rides on the audit log.** Stations already audit every "mark done" and
+  service-status change. The server rebuilds the maintenance history from those entries and
+  derives fleet states with the station's own function (`skywin_records::fleet::derive`) and the
+  same rules file, so the two views cannot drift apart.
+- **The operations pages** (`clients/ops`) are served by the server from `web_dir` and are
+  read-only.
 - **Still open:**
   - the FlightLens bridge on the server (stations still post logs to FlightLens themselves);
-  - maintenance events;
-  - the web pages for fleet and maintenance;
-  - the remote viewer relay;
+  - the remote viewer relay (live state and video);
   - the Docker Compose deployment.

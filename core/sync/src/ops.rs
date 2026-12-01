@@ -113,7 +113,7 @@ impl OpsAgent {
     }
 
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
-        self.http.request(m, self.url(path)).bearer_auth(&self.key).header("x-skywin-station", &self.station)
+        self.http.request(m, self.url(path)).bearer_auth(&self.key).header("x-skywin-station", &self.station).header("x-skywin-version", skywin_proto::CORE_VERSION)
     }
 
     fn backoff(&self, attempts: u32) -> u64 {

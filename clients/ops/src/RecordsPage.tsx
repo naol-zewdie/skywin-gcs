@@ -1,0 +1,244 @@
+// Mission records from every station (DP-01, DP-02): list with filters, and one record's
+// detail with its FlightLens analysis and flight log.
+
+import { useState } from "react";
+import { Icon } from "@skywin/shared/src/components/Icon";
+import { DASH } from "@skywin/shared/src/format";
+import type { OpsApi, RecordDetail, RecordRow } from "./api";
+import { bytes, duration, OUTCOME_LABEL, utc } from "./model";
+import { PageHead } from "./PageHead";
+import { useLoad, useNow } from "./useLoad";
+import { go } from "./App";
+import { Verdict } from "./FleetPage";
+
+function Outcome({ o }: { o: RecordRow["outcome"] }) {
+  if (!o) return <span className="dim">{DASH}</span>;
+  return <span className={`chip ${o === "completed" ? "st-ready" : o === "aborted" ? "st-flying" : "st-check"}`}>{OUTCOME_LABEL[o] ?? o}</span>;
+}
+
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+
+function Detail({ api, id, filters }: { api: OpsApi; id: string; filters: Record<string, string | null> }) {
+  const load = useLoad<RecordDetail>(() => api.record(id), [api, id], 0);
+  const [dl, setDl] = useState<string | null>(null);
+  const close = () => go("records", null, filters);
+  const d = load.data;
+  const r = d?.record;
+  const overrides = r?.overrides.length ?? 0;
+  const fl = r?.log;
+
+  const download = async () => {
+    setDl("Downloading…");
+    try {
+      await api.downloadLog(id);
+      setDl(null);
+    } catch (e) {
+      setDl(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  return (
+    <aside className="panel" aria-label={`Record ${id}`}>
+      <header className="panel-head">
+        <div>
+          <h2>{r ? r.aircraft_name : id}</h2>
+          <small className="dim mono">{id}</small>
+        </div>
+        <button className="icon-btn" onClick={close} aria-label="Close record">
+          <Icon name="x" size={16} />
+        </button>
+      </header>
+      {load.error && <p className="panel-error">{load.error}</p>}
+      {!r && !load.error && <p className="dim">Loading…</p>}
+      {r && d && (
+        <div className="panel-body">
+          <dl className="facts2">
+            <Fact label="Outcome">
+              <Outcome o={r.outcome} />
+              {r.outcome_reason && <div className="dim small">{r.outcome_reason}</div>}
+            </Fact>
+            <Fact label="Flight time">{duration(r.flight_duration_s)}</Fact>
+            <Fact label="Take-off">{utc(r.takeoff_utc_ms)}</Fact>
+            <Fact label="Landing">{utc(r.landing_utc_ms)}</Fact>
+            <Fact label="Station">{r.station}</Fact>
+            <Fact label="Procedure">
+              {r.procedure_name} <span className="dim">v{r.procedure_version}</span>
+            </Fact>
+            <Fact label="Batteries">{r.batteries.length ? r.batteries.join(", ") : DASH}</Fact>
+            <Fact label="Software">{r.core_version}</Fact>
+          </dl>
+
+          <h3>FlightLens</h3>
+          {fl ? (
+            <dl className="facts2">
+              <Fact label="Verdict">
+                <Verdict v={fl.verdict} url={fl.report_url} />
+                {!fl.verdict && <span className="dim">{fl.state === "failed" ? `Failed: ${fl.last_error ?? "unknown error"}` : "Not analysed yet"}</span>}
+              </Fact>
+              <Fact label="Score">{fl.score ?? DASH}</Fact>
+              <Fact label="Problems">{fl.problems ?? DASH}</Fact>
+              <Fact label="Attention">{fl.attentions ?? DASH}</Fact>
+            </dl>
+          ) : (
+            <p className="dim">No flight log was queued for FlightLens on this flight.</p>
+          )}
+
+          <h3>Flight log</h3>
+          {d.log_file ? (
+            <div className="log-file">
+              <div>
+                <div>{bytes(d.log_file.size_bytes)}</div>
+                <small className="dim mono" title="SHA-256, checked on arrival">
+                  {d.log_file.sha256.slice(0, 16)}…
+                </small>
+              </div>
+              <button className="btn small" onClick={download} disabled={dl === "Downloading…"}>
+                Download .tlog
+              </button>
+            </div>
+          ) : (
+            <p className="dim">{fl ? "Not received yet. The station sends it when it can reach the server." : "None for this flight."}</p>
+          )}
+          {dl && dl !== "Downloading…" && <p className="panel-error">{dl}</p>}
+
+          <h3>Crew</h3>
+          <ul className="plain">
+            {r.crew.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+
+          <h3>
+            Checklist <span className="count">{r.steps.length}</span>
+          </h3>
+          {overrides > 0 ? (
+            <ul className="plain warn">
+              {r.overrides.map((s) => (
+                <li key={s.id}>
+                  Overridden: {s.text}
+                  {s.override_reason && <span className="dim"> · {s.override_reason}</span>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="dim">No steps overridden.</p>
+          )}
+
+          <h3>
+            Alerts <span className="count">{r.alerts.length}</span>
+          </h3>
+          {r.alerts.length ? (
+            <ul className="events">
+              {r.alerts.map((a, i) => (
+                <li key={i}>
+                  <span className="dim num">{utc(a.t_utc_ms).slice(11, 16)}</span>
+                  {a.text}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="dim">None.</p>
+          )}
+
+          <h3>
+            Commands <span className="count">{r.commands.length}</span>
+          </h3>
+          {r.commands.length ? (
+            <ul className="events">
+              {r.commands.map((c, i) => (
+                <li key={i}>
+                  <span className="dim num">{utc(c.t_utc_ms).slice(11, 16)}</span>
+                  {c.text}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="dim">None.</p>
+          )}
+          <p className="dim small">Received by the server {utc(d.received_utc_ms)}. Closed records cannot be changed.</p>
+        </div>
+      )}
+    </aside>
+  );
+}
+
+export function RecordsPage({ api, selected, station, aircraft }: { api: OpsApi; selected: string | null; station: string | null; aircraft: string | null }) {
+  const now = useNow();
+  const load = useLoad(() => api.records({ station: station ?? undefined, aircraft: aircraft ?? undefined }), [api, station, aircraft]);
+  const stations = useLoad(() => api.stations(), [api], 0);
+  const fleet = useLoad(() => api.fleet(), [api], 0);
+  const filters = { station, aircraft };
+  const set = (k: "station" | "aircraft", v: string) => go("records", selected, { ...filters, [k]: v || null });
+  const rows = load.data;
+
+  return (
+    <div className={`with-panel ${selected ? "has-panel" : ""}`}>
+      <div className="with-panel-main">
+        <PageHead title="Records" sub="Closed mission records from every station, newest first." load={load} now={now}>
+          <select className="select" value={station ?? ""} onChange={(e) => set("station", e.target.value)} aria-label="Station">
+            <option value="">All stations</option>
+            {stations.data?.map((s) => (
+              <option key={s.name}>{s.name}</option>
+            ))}
+          </select>
+          <select className="select" value={aircraft ?? ""} onChange={(e) => set("aircraft", e.target.value)} aria-label="Aircraft">
+            <option value="">All aircraft</option>
+            {fleet.data?.aircraft.map((a) => (
+              <option key={a.name}>{a.name}</option>
+            ))}
+          </select>
+        </PageHead>
+        {rows && (
+          <section className="card">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Closed</th>
+                  <th>Aircraft</th>
+                  <th>Station</th>
+                  <th className="r">Flight</th>
+                  <th>Outcome</th>
+                  <th>FlightLens</th>
+                  <th>Log</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="empty">
+                      {station || aircraft ? "No records match these filters." : "No records have reached the server yet."}
+                    </td>
+                  </tr>
+                )}
+                {rows.map((r) => (
+                  <tr key={r.id} className={`clickable ${selected === r.id ? "is-open" : ""}`} onClick={() => go("records", r.id, filters)}>
+                    <td className="num">{utc(r.closed_utc_ms)}</td>
+                    <td>
+                      <strong>{r.aircraft_name}</strong>
+                    </td>
+                    <td>{r.station}</td>
+                    <td className="r num">{r.takeoff_utc_ms === null ? <span className="dim">no take-off</span> : duration(r.flight_s)}</td>
+                    <td>
+                      <Outcome o={r.outcome} />
+                    </td>
+                    <td>{r.verdict ? <Verdict v={r.verdict} /> : <span className="dim">{r.analysis_state === "failed" ? "Failed" : r.analysis_state ? "Pending" : DASH}</span>}</td>
+                    <td>{r.has_log ? <Icon name="check" size={14} /> : <span className="dim">{DASH}</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {rows.length === 500 && <p className="dim small table-foot">Showing the newest 500. Filter by station or aircraft to see older records.</p>}
+          </section>
+        )}
+      </div>
+      {selected && <Detail api={api} id={selected} filters={filters} />}
+    </div>
+  );
+}

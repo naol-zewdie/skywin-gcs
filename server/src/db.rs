@@ -4,6 +4,8 @@
 use serde_json::{json, Value};
 use skywin_proto::api::{LogSync, RecordSummary};
 use skywin_recorder::AuditEntry;
+use skywin_records::fleet::{Flight, History};
+use std::collections::HashMap;
 use tokio::sync::Mutex;
 use tokio_postgres::{Client, NoTls};
 
@@ -27,6 +29,8 @@ impl std::fmt::Display for DbError {
         }
     }
 }
+
+impl std::error::Error for DbError {}
 
 impl From<tokio_postgres::Error> for DbError {
     fn from(e: tokio_postgres::Error) -> Self {
@@ -83,6 +87,8 @@ const MIGRATIONS: &[&str] = &[
         path TEXT NOT NULL,
         received_utc_ms BIGINT NOT NULL
      );",
+    // 2: the software version each station last reported.
+    "ALTER TABLE stations ADD COLUMN version TEXT;",
 ];
 
 pub struct Db {
@@ -160,13 +166,18 @@ impl Db {
         Ok(key)
     }
 
-    /// True when `key` is this station's current sync key. Records the contact.
-    pub async fn check_station(&self, name: &str, key: &str) -> DbResult<bool> {
+    /// True when `key` is this station's current sync key. Records the contact and the
+    /// station's software version.
+    pub async fn check_station(&self, name: &str, key: &str, version: Option<&str>) -> DbResult<bool> {
         let c = self.client.lock().await;
         let row = c.query_opt("SELECT key_sha256 FROM stations WHERE name = $1", &[&name]).await?;
         let ok = row.is_some_and(|r| r.get::<_, String>(0) == sha256_hex(key.as_bytes()));
         if ok {
-            c.execute("UPDATE stations SET last_seen_utc_ms = $2 WHERE name = $1", &[&name, &now()]).await?;
+            c.execute(
+                "UPDATE stations SET last_seen_utc_ms = $2, version = COALESCE($3, version) WHERE name = $1",
+                &[&name, &now(), &version],
+            )
+            .await?;
         }
         Ok(ok)
     }
@@ -179,7 +190,9 @@ impl Db {
             .query(
                 "SELECT s.name, s.created_utc_ms, s.last_seen_utc_ms,
                         (SELECT COUNT(*) FROM audit a WHERE a.station = s.name),
-                        (SELECT COUNT(*) FROM records r WHERE r.station = s.name)
+                        (SELECT COUNT(*) FROM records r WHERE r.station = s.name),
+                        s.version,
+                        (SELECT MAX(t_utc_ms) FROM audit a WHERE a.station = s.name)
                  FROM stations s ORDER BY s.name",
                 &[],
             )
@@ -193,6 +206,8 @@ impl Db {
                         "last_seen_utc_ms": r.get::<_, Option<i64>>(2),
                         "audit_entries": r.get::<_, i64>(3),
                         "records": r.get::<_, i64>(4),
+                        "version": r.get::<_, Option<String>>(5),
+                        "last_audit_utc_ms": r.get::<_, Option<i64>>(6),
                     })
                 })
                 .collect(),
@@ -430,42 +445,77 @@ impl Db {
         }))
     }
 
-    /// Flights, hours and the last verdict per aircraft, and cycles per battery, over every
-    /// station's records.
-    pub async fn fleet(&self) -> DbResult<Value> {
-        let c = self.client.lock().await;
-        let aircraft = c
+    /// Every flown flight across all stations, oldest first (for the fleet view).
+    pub async fn flights(&self) -> DbResult<Vec<Flight>> {
+        let rows = self
+            .client
+            .lock()
+            .await
             .query(
-                "SELECT aircraft_name, COUNT(*) FILTER (WHERE takeoff_utc_ms IS NOT NULL), COALESCE(SUM(flight_s), 0),
-                        MAX(closed_utc_ms), ARRAY_AGG(DISTINCT station),
-                        (SELECT r2.analysis->>'verdict' FROM records r2 WHERE r2.aircraft_name = r.aircraft_name
-                           AND r2.analysis->>'verdict' IS NOT NULL ORDER BY r2.closed_utc_ms DESC LIMIT 1)
-                 FROM records r GROUP BY aircraft_name ORDER BY aircraft_name",
+                "SELECT r.aircraft_name, r.takeoff_utc_ms, r.landing_utc_ms, r.analysis->>'verdict', r.analysis->>'report_url',
+                        ARRAY(SELECT b.battery FROM record_batteries b WHERE b.record_id = r.id ORDER BY b.battery)
+                 FROM records r WHERE r.takeoff_utc_ms IS NOT NULL ORDER BY r.takeoff_utc_ms, r.id",
                 &[],
             )
             .await?;
-        let batteries = c
+        Ok(rows
+            .iter()
+            .map(|r| Flight {
+                aircraft: r.get(0),
+                takeoff: r.get::<_, i64>(1) as u64,
+                landing: r.get::<_, Option<i64>>(2).map(|x| x as u64),
+                verdict: r.get(3),
+                report: r.get(4),
+                batteries: r.get(5),
+            })
+            .collect())
+    }
+
+    /// Which stations have flown each aircraft.
+    pub async fn aircraft_stations(&self) -> DbResult<HashMap<String, Vec<String>>> {
+        let rows = self
+            .client
+            .lock()
+            .await
+            .query("SELECT aircraft_name, ARRAY_AGG(DISTINCT station ORDER BY station) FROM records GROUP BY aircraft_name", &[])
+            .await?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Maintenance as recorded at the stations. Stations audit every "mark done" and every
+    /// change of service status, so the server rebuilds the history from the audit entries it
+    /// holds, across all stations, in time order (the latest status wins).
+    pub async fn maintenance_history(&self) -> DbResult<History> {
+        let rows = self
+            .client
+            .lock()
+            .await
             .query(
-                "SELECT b.battery, COUNT(*) FILTER (WHERE r.takeoff_utc_ms IS NOT NULL), MAX(r.closed_utc_ms)
-                 FROM record_batteries b JOIN records r ON r.id = b.record_id GROUP BY b.battery ORDER BY b.battery",
+                "SELECT kind, t_utc_ms, entry->'detail' FROM audit
+                 WHERE kind IN ('maintenance_done', 'maintenance_status')
+                 ORDER BY t_utc_ms, station, seq",
                 &[],
             )
             .await?;
-        Ok(json!({
-            "aircraft": aircraft.iter().map(|r| json!({
-                "name": r.get::<_, String>(0),
-                "flights": r.get::<_, i64>(1),
-                "flight_hours": r.get::<_, f64>(2) / 3600.0,
-                "last_flight_utc_ms": r.get::<_, Option<i64>>(3),
-                "stations": r.get::<_, Vec<String>>(4),
-                "last_verdict": r.get::<_, Option<String>>(5),
-            })).collect::<Vec<_>>(),
-            "batteries": batteries.iter().map(|r| json!({
-                "id": r.get::<_, String>(0),
-                "cycles": r.get::<_, i64>(1),
-                "last_used_utc_ms": r.get::<_, Option<i64>>(2),
-            })).collect::<Vec<_>>(),
-        }))
+        let mut h = History::default();
+        for r in &rows {
+            let kind: String = r.get(0);
+            let t = r.get::<_, i64>(1) as u64;
+            let d: Value = r.get(2);
+            let Some(aircraft) = d["aircraft"].as_str() else { continue };
+            match kind.as_str() {
+                "maintenance_done" => {
+                    if let Some(item) = d["item"].as_str() {
+                        h.done(aircraft, item, t);
+                    }
+                }
+                _ => {
+                    let on = d["in_maintenance"].as_bool().unwrap_or(false);
+                    h.status.insert(aircraft.to_string(), (on, d["note"].as_str().map(String::from)));
+                }
+            }
+        }
+        Ok(h)
     }
 }
 

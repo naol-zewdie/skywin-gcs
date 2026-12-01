@@ -20,3 +20,10 @@ data_dir: data-server
 
 # Operations-centre accounts (same format as the core's users.yaml).
 users_file: data-server/users.yaml
+
+# The same maintenance rules as the stations, so the fleet page agrees with every station's
+# fleet view. Without it the built-in defaults apply.
+maintenance_file: config/maintenance.yaml
+
+# The operations-centre pages (npm --prefix clients run build). Without it only the API is served.
+web_dir: clients/ops/dist

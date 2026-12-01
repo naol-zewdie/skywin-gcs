@@ -13,3 +13,4 @@ dist/
 __pycache__/
 # Local tools (portable PostgreSQL for the operations server tests/demo).
 /tools/
+/data-ops-demo/

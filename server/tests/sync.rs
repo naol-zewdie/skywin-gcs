@@ -37,6 +37,8 @@ fn server_config(pg: &TempPg, listen: &str) -> Config {
         database_url: pg.url(),
         data_dir: dir.join("server"),
         users_file: dir.join("users.yaml"),
+        maintenance_file: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/maintenance.yaml")),
+        web_dir: None,
     }
 }
 
@@ -150,7 +152,9 @@ async fn station_delivers_records_logs_and_audit() {
     let fleet = ops.get("/api/fleet").await;
     assert_eq!(fleet["aircraft"][0]["name"], "SW-01");
     assert_eq!(fleet["aircraft"][0]["flights"], 1);
-    assert!((fleet["aircraft"][0]["flight_hours"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+    assert!((fleet["aircraft"][0]["hours"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+    assert_eq!(fleet["aircraft"][0]["state"], "ready");
+    assert_eq!(fleet["aircraft"][0]["stations"], json!(["field-1"]));
     assert_eq!(fleet["batteries"][0]["cycles"], 1);
 
     // Retries change nothing; new audit entries and a late FlightLens verdict follow.
@@ -166,6 +170,24 @@ async fn station_delivers_records_logs_and_audit() {
     assert_eq!(ops.get("/api/fleet").await["aircraft"][0]["last_verdict"], "ok");
     let stations = ops.get("/api/stations").await;
     assert_eq!((stations[0]["records"].as_i64(), stations[0]["audit_entries"].as_i64()), (Some(1), Some(4)));
+    assert_eq!(stations[0]["version"], skywin_proto::CORE_VERSION, "stations report their version");
+
+    // Maintenance recorded at the station reaches the fleet view through the audit log.
+    st.audit.append("maintenance_status", &who, None, json!({"aircraft": "SW-01", "in_maintenance": true, "note": "motor 3 noisy"})).unwrap();
+    st.audit.append("maintenance_done", &who, None, json!({"aircraft": "SW-01", "item": "motors", "note": null})).unwrap();
+    agent.step().await;
+    let a = &ops.get("/api/fleet").await["aircraft"][0];
+    assert_eq!(a["state"], "in_maintenance");
+    assert_eq!(a["reasons"][0], "In maintenance: motor 3 noisy");
+    let motors = a["items"].as_array().unwrap().iter().find(|i| i["id"] == "motors").unwrap();
+    assert!(motors["last_done_utc_ms"].is_u64() && motors["used"] == 0.0, "{motors}");
+    st.audit.append("maintenance_status", &who, None, json!({"aircraft": "SW-01", "in_maintenance": false, "note": null})).unwrap();
+    agent.step().await;
+    assert_eq!(ops.get("/api/fleet").await["aircraft"][0]["state"], "ready", "back in service");
+
+    // An unknown API path is a JSON 404, not a page.
+    let r = ops.http.get(format!("{base}/api/nope")).bearer_auth(&ops.token).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
 
     // Reading needs a sign-in.
     let r = reqwest::get(format!("{base}/api/records")).await.unwrap();
@@ -293,6 +315,8 @@ fn the_server_refuses_to_listen_on_the_network_without_tls() {
         database_url: "postgres://x@127.0.0.1/x".into(),
         data_dir: "d".into(),
         users_file: "u".into(),
+        maintenance_file: None,
+        web_dir: None,
     };
     assert!(cfg.validate().unwrap_err().to_string().contains("needs tls"));
 }

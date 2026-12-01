@@ -20,6 +20,8 @@ async fn the_core_delivers_its_audit_log_and_reports_progress() {
             database_url: pg.url(),
             data_dir: scratch.join("server"),
             users_file: scratch.join("users.yaml"),
+            maintenance_file: None,
+            web_dir: None,
         },
         users(),
     )

@@ -4,10 +4,9 @@
 //! since it was last marked done. Battery cycles are flights flown with that battery ID.
 
 use crate::{err, Records, Result};
-use rusqlite::params;
 use serde::Deserialize;
 use skywin_proto::api::{BatteryInfo, FleetAircraft, FleetState, MaintenanceItem};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,77 +48,69 @@ pub fn load_rules(path: &Path) -> std::result::Result<Rules, String> {
     Ok(r)
 }
 
-struct Flight {
-    aircraft: String,
-    takeoff: u64,
-    landing: u64,
-    verdict: Option<String>,
-    report: Option<String>,
+/// One flight from any record store (a station's SQLite or the operations server).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flight {
+    pub aircraft: String,
+    pub takeoff: u64,
+    /// `None` when the landing time is unknown (for example a lost link); the flight counts,
+    /// its hours do not.
+    pub landing: Option<u64>,
+    pub verdict: Option<String>,
+    pub report: Option<String>,
+    pub batteries: Vec<String>,
 }
 
-impl Records {
-    fn flights(&self) -> Result<Vec<Flight>> {
-        let mut st = self
-            .conn
-            .prepare(
-                "SELECT r.aircraft_name, r.takeoff_utc_ms, r.landing_utc_ms, y.verdict, y.report_url
-                 FROM records r LEFT JOIN sync y ON y.record_id = r.id
-                 WHERE r.takeoff_utc_ms IS NOT NULL AND r.landing_utc_ms IS NOT NULL AND r.landing_utc_ms > r.takeoff_utc_ms
-                 ORDER BY r.takeoff_utc_ms",
-            )
-            .map_err(err)?;
-        let rows = st
-            .query_map([], |r| {
-                Ok(Flight {
-                    aircraft: r.get(0)?,
-                    takeoff: r.get::<_, i64>(1)? as u64,
-                    landing: r.get::<_, i64>(2)? as u64,
-                    verdict: r.get(3)?,
-                    report: r.get(4)?,
-                })
-            })
-            .map_err(err)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
-    }
-
-    fn last_done(&self, aircraft: &str, item: &str) -> Result<Option<u64>> {
-        self.conn
-            .query_row("SELECT MAX(t_utc_ms) FROM maintenance_done WHERE aircraft = ?1 AND item = ?2", params![aircraft, item], |r| {
-                r.get::<_, Option<i64>>(0)
-            })
-            .map(|v| v.map(|x| x as u64))
-            .map_err(err)
-    }
-
-    fn status_flag(&self, aircraft: &str) -> Result<(bool, Option<String>)> {
-        use rusqlite::OptionalExtension;
-        Ok(self
-            .conn
-            .query_row("SELECT in_maintenance, note FROM fleet_status WHERE aircraft = ?1", [aircraft], |r| {
-                Ok((r.get::<_, bool>(0)?, r.get::<_, Option<String>>(1)?))
-            })
-            .optional()
-            .map_err(err)?
-            .unwrap_or((false, None)))
-    }
-
-    /// The fleet: every configured aircraft plus any that appear in records.
-    /// `known` maps names to MAVLink system ids; `flying` holds names flying right now.
-    pub fn fleet(&self, known: &[(Option<u8>, String)], rules: &Rules, flying: &HashSet<String>) -> Result<(Vec<FleetAircraft>, Vec<BatteryInfo>)> {
-        let flights = self.flights()?;
-        let mut names: BTreeMap<String, Option<u8>> = known.iter().map(|(id, n)| (n.clone(), *id)).collect();
-        for f in &flights {
-            names.entry(f.aircraft.clone()).or_insert(None);
+impl Flight {
+    fn hours(&self) -> f32 {
+        match self.landing {
+            Some(l) if l > self.takeoff => (l - self.takeoff) as f32 / 3.6e6,
+            _ => 0.0,
         }
-        let mut out = Vec::new();
-        for (name, id) in names {
-            let mine: Vec<&Flight> = flights.iter().filter(|f| f.aircraft == name).collect();
-            let hours = |since: u64| mine.iter().filter(|f| f.takeoff >= since).map(|f| (f.landing - f.takeoff) as f32 / 3.6e6).sum::<f32>();
-            let mut items = Vec::new();
-            for r in &rules.aircraft {
-                let last = self.last_done(&name, &r.id)?;
+    }
+}
+
+/// What maintenance staff have recorded: when each item was last done per aircraft, and
+/// whether an aircraft is out of service (with the note).
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    pub last_done: HashMap<(String, String), u64>,
+    pub status: HashMap<String, (bool, Option<String>)>,
+}
+
+impl History {
+    /// An item marked done at `t`; the latest time wins.
+    pub fn done(&mut self, aircraft: &str, item: &str, t: u64) {
+        let e = self.last_done.entry((aircraft.to_string(), item.to_string())).or_insert(t);
+        *e = (*e).max(t);
+    }
+}
+
+/// The fleet and battery views from flights (sorted by take-off) and maintenance history.
+/// `known` lists configured aircraft (name, MAVLink system id) so never-flown ones show too;
+/// `flying` holds the names flying right now.
+pub fn derive(
+    flights: &[Flight],
+    history: &History,
+    known: &[(Option<u8>, String)],
+    rules: &Rules,
+    flying: &HashSet<String>,
+) -> (Vec<FleetAircraft>, Vec<BatteryInfo>) {
+    let mut names: BTreeMap<String, Option<u8>> = known.iter().map(|(id, n)| (n.clone(), *id)).collect();
+    for f in flights {
+        names.entry(f.aircraft.clone()).or_insert(None);
+    }
+    let mut out = Vec::new();
+    for (name, id) in names {
+        let mine: Vec<&Flight> = flights.iter().filter(|f| f.aircraft == name).collect();
+        let hours = |since: u64| mine.iter().filter(|f| f.takeoff >= since).map(|f| f.hours()).sum::<f32>();
+        let items: Vec<MaintenanceItem> = rules
+            .aircraft
+            .iter()
+            .map(|r| {
+                let last = history.last_done.get(&(name.clone(), r.id.clone())).copied();
                 let used = hours(last.unwrap_or(0));
-                items.push(MaintenanceItem {
+                MaintenanceItem {
                     id: r.id.clone(),
                     text: r.text.clone(),
                     used,
@@ -127,65 +118,119 @@ impl Records {
                     unit: "h".into(),
                     due: used >= r.every_hours,
                     last_done_utc_ms: last,
-                });
-            }
-            let last = mine.last();
-            let last_verdict = mine.iter().rev().find_map(|f| f.verdict.clone());
-            let last_report = mine.iter().rev().find_map(|f| f.report.clone());
-            let (in_maint, note) = self.status_flag(&name)?;
-            let mut reasons: Vec<String> = items.iter().filter(|i| i.due).map(|i| format!("{} due ({:.1} of {:.0} h)", i.text, i.used, i.limit)).collect();
-            if let Some(v) = last_verdict.as_deref().filter(|v| rules.check_on_verdicts.iter().any(|c| c == v)) {
-                reasons.push(format!("Last FlightLens verdict: {v}"));
-            }
-            let state = if flying.contains(&name) {
-                FleetState::Flying
-            } else if in_maint {
-                FleetState::InMaintenance
-            } else if !reasons.is_empty() {
-                FleetState::CheckRequired
-            } else {
-                FleetState::Ready
-            };
-            if in_maint {
-                reasons.insert(0, format!("In maintenance{}", note.as_deref().map_or(String::new(), |n| format!(": {n}"))));
-            }
-            out.push(FleetAircraft {
-                name: name.clone(),
-                system_id: id,
-                state,
-                reasons,
-                flights: mine.len() as u32,
-                hours: hours(0),
-                last_flight_utc_ms: last.map(|f| f.landing),
-                last_verdict,
-                last_report_url: last_report,
-                items,
-                maintenance_note: note,
-            });
+                }
+            })
+            .collect();
+        let last = mine.last();
+        let last_verdict = mine.iter().rev().find_map(|f| f.verdict.clone());
+        let last_report = mine.iter().rev().find_map(|f| f.report.clone());
+        let (in_maint, note) = history.status.get(&name).cloned().unwrap_or((false, None));
+        let mut reasons: Vec<String> = items.iter().filter(|i| i.due).map(|i| format!("{} due ({:.1} of {:.0} h)", i.text, i.used, i.limit)).collect();
+        if let Some(v) = last_verdict.as_deref().filter(|v| rules.check_on_verdicts.iter().any(|c| c == v)) {
+            reasons.push(format!("Last FlightLens verdict: {v}"));
         }
+        let state = if flying.contains(&name) {
+            FleetState::Flying
+        } else if in_maint {
+            FleetState::InMaintenance
+        } else if !reasons.is_empty() {
+            FleetState::CheckRequired
+        } else {
+            FleetState::Ready
+        };
+        if in_maint {
+            reasons.insert(0, format!("In maintenance{}", note.as_deref().map_or(String::new(), |n| format!(": {n}"))));
+        }
+        out.push(FleetAircraft {
+            name: name.clone(),
+            system_id: id,
+            state,
+            reasons,
+            flights: mine.len() as u32,
+            hours: hours(0),
+            last_flight_utc_ms: last.map(|f| f.landing.unwrap_or(f.takeoff)),
+            last_verdict,
+            last_report_url: last_report,
+            items,
+            maintenance_note: note,
+        });
+    }
 
+    let mut batteries: BTreeMap<&str, (u32, u64)> = BTreeMap::new();
+    for f in flights {
+        for b in &f.batteries {
+            let e = batteries.entry(b.as_str()).or_insert((0, 0));
+            e.0 += 1;
+            e.1 = e.1.max(f.takeoff);
+        }
+    }
+    let batteries = batteries
+        .into_iter()
+        .map(|(id, (cycles, last))| BatteryInfo {
+            id: id.to_string(),
+            cycles,
+            max_cycles: rules.batteries.max_cycles,
+            due: cycles >= rules.batteries.max_cycles,
+            last_used_utc_ms: Some(last),
+        })
+        .collect();
+    (out, batteries)
+}
+
+impl Records {
+    /// Every flown flight (take-off recorded), oldest first.
+    pub fn flights(&self) -> Result<Vec<Flight>> {
         let mut st = self
             .conn
             .prepare(
-                "SELECT b.battery, COUNT(*), MAX(r.takeoff_utc_ms) FROM record_batteries b JOIN records r ON r.id = b.record_id
-                 WHERE r.takeoff_utc_ms IS NOT NULL GROUP BY b.battery ORDER BY b.battery",
+                "SELECT r.aircraft_name, r.takeoff_utc_ms, r.landing_utc_ms, y.verdict, y.report_url,
+                        (SELECT group_concat(b.battery, char(31)) FROM record_batteries b WHERE b.record_id = r.id)
+                 FROM records r LEFT JOIN sync y ON y.record_id = r.id
+                 WHERE r.takeoff_utc_ms IS NOT NULL
+                 ORDER BY r.takeoff_utc_ms",
             )
             .map_err(err)?;
-        let batteries = st
+        let rows = st
             .query_map([], |r| {
-                let cycles = r.get::<_, i64>(1)? as u32;
-                Ok(BatteryInfo {
-                    id: r.get(0)?,
-                    cycles,
-                    max_cycles: rules.batteries.max_cycles,
-                    due: cycles >= rules.batteries.max_cycles,
-                    last_used_utc_ms: r.get::<_, Option<i64>>(2)?.map(|x| x as u64),
+                let batteries: Option<String> = r.get(5)?;
+                Ok(Flight {
+                    aircraft: r.get(0)?,
+                    takeoff: r.get::<_, i64>(1)? as u64,
+                    landing: r.get::<_, Option<i64>>(2)?.map(|x| x as u64),
+                    verdict: r.get(3)?,
+                    report: r.get(4)?,
+                    batteries: batteries.map(|b| b.split('\u{1f}').map(String::from).collect()).unwrap_or_default(),
                 })
             })
-            .map_err(err)?
-            .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(err)?;
-        Ok((out, batteries))
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+    }
+
+    fn history(&self) -> Result<History> {
+        let mut h = History::default();
+        let mut st = self.conn.prepare("SELECT aircraft, item, MAX(t_utc_ms) FROM maintenance_done GROUP BY aircraft, item").map_err(err)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? as u64)))
+            .map_err(err)?;
+        for row in rows {
+            let (a, i, t) = row.map_err(err)?;
+            h.done(&a, &i, t);
+        }
+        let mut st = self.conn.prepare("SELECT aircraft, in_maintenance, note FROM fleet_status").map_err(err)?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?, r.get::<_, Option<String>>(2)?)))
+            .map_err(err)?;
+        for row in rows {
+            let (a, on, note) = row.map_err(err)?;
+            h.status.insert(a, (on, note));
+        }
+        Ok(h)
+    }
+
+    /// The fleet: every configured aircraft plus any that appear in records.
+    /// `known` maps names to MAVLink system ids; `flying` holds names flying right now.
+    pub fn fleet(&self, known: &[(Option<u8>, String)], rules: &Rules, flying: &HashSet<String>) -> Result<(Vec<FleetAircraft>, Vec<BatteryInfo>)> {
+        Ok(derive(&self.flights()?, &self.history()?, known, rules, flying))
     }
 }
 
@@ -273,6 +318,26 @@ mod tests {
         let (fleet, _) = r.fleet(&[], &rules(), &HashSet::new()).unwrap();
         assert_eq!(fleet[0].state, FleetState::CheckRequired);
         assert_eq!(fleet[0].last_verdict.as_deref(), Some("problem"));
+    }
+
+    #[test]
+    fn a_flight_with_no_landing_time_counts_but_adds_no_hours() {
+        let f = |takeoff, landing| Flight {
+            aircraft: "SW-01".into(),
+            takeoff,
+            landing,
+            verdict: None,
+            report: None,
+            batteries: vec!["B1".into()],
+        };
+        let mut h = History::default();
+        h.done("SW-01", "airframe", 5 * H);
+        h.done("SW-01", "airframe", 3 * H);
+        let (fleet, batteries) = derive(&[f(0, Some(2 * H)), f(10 * H, None), f(20 * H, Some(23 * H))], &h, &[], &rules(), &HashSet::new());
+        assert_eq!((fleet[0].flights, fleet[0].hours), (3, 5.0));
+        assert_eq!(fleet[0].items[0].used, 3.0, "only flights since the latest done (5 h)");
+        assert_eq!(fleet[0].items[0].last_done_utc_ms, Some(5 * H));
+        assert_eq!((batteries[0].cycles, batteries[0].last_used_utc_ms), (3, Some(20 * H)));
     }
 
     #[test]

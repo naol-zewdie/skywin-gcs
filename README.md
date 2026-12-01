@@ -5,7 +5,7 @@ aircraft links and enforces every safety rule. Pilot, payload, commander and bro
 are clients of the core. QGroundControl remains the tool for setup and calibration.
 
 This repository holds **phases 0–3** of the build plan (the single-operator MVP plus the data
-platform) and the first three rounds of **phase 4** (multi-operator and server). It contains:
+platform) and the first four rounds of **phase 4** (multi-operator and server). It contains:
 - the core service;
 - the pilot station;
 - mission templates with upload and read-back;
@@ -17,7 +17,8 @@ platform) and the first three rounds of **phase 4** (multi-operator and server).
 - fleet and maintenance tracking;
 - command handover between stations, a payload (camera) station, commander and viewer layouts;
 - encrypted station connections (HTTPS/WSS);
-- the operations server: records, flight logs and audit logs from every station, in PostgreSQL;
+- the operations server: records, flight logs and audit logs from every station, in PostgreSQL,
+  with operations-centre pages for the fleet, records, stations and audit logs;
 - the simulation and link-fault tools.
 
 Verification status, including what is still open:
@@ -43,7 +44,7 @@ core/        Rust workspace (one crate per module, plan section 12)
   auth/        accounts (Argon2id), station-bound sessions
   api/         skywin-core binary: config, runtime, WebSocket API, CLI
 server/      skywin-server: operations server (PostgreSQL), station sync API, fleet
-clients/     npm workspace: shared/ (tokens, API client, map, HUD, alerts) and pilot/
+clients/     npm workspace: shared/ (tokens, API client, map, HUD, alerts), pilot/ (stations), ops/ (operations centre)
 sim/         px4sim (simulated PX4 quad) and linkfault (loss/latency/drop proxy)
 config/      station.yaml, server.example.yaml, tiers.yaml, templates/, procedures/, px4-params/, maintenance.yaml
 docs/        ADRs and verification status
@@ -103,6 +104,23 @@ On the station, save the key to `config/ops.key`, copy the server's `cert.pem` t
 `config/ops-server.pem`, and uncomment `ops_server:` in `config/station.yaml`. The Records tab
 shows whether everything has reached the server.
 
+The server also serves the operations-centre pages (`web_dir: clients/ops/dist`; build them with
+`npm --prefix clients run build`). They show the following, read-only:
+- the fleet, with the same maintenance rules as the stations (`maintenance_file`);
+- every station's records and flight logs;
+- which stations run outdated software;
+- each station's audit log.
+
+To try it with demo data:
+
+```powershell
+.\scripts\ops-demo.ps1
+```
+
+This starts a throwaway PostgreSQL from `tools/pgsql` and the server on http://127.0.0.1:8720
+(sign in as `ops` / `skywin-demo`). It also has three demo stations deliver flights,
+FlightLens verdicts and maintenance through the real sync agent.
+
 Tests that need PostgreSQL use the portable EnterpriseDB build unpacked into `tools/pgsql`
 (git-ignored), or the binaries in `SKYWIN_PG_BIN`.
 
@@ -150,6 +168,8 @@ npm --prefix clients test
 ```
 
 `npm run dev` serves the station on :5180 and proxies `/ws` to a core on :8710.
+`npm --prefix clients run dev:ops` serves the operations pages on :5181 and proxies `/api` to a
+server on :8720.
 
 After changing `core/proto/src/api.rs`, run `cargo test -p skywin-proto` to regenerate
 `clients/shared/src/schema/`.

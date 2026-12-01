@@ -279,8 +279,11 @@ mod tests {
     #[tokio::test]
     async fn offline_then_back_loses_nothing() {
         let (records, _p) = store_with_log();
-        // FlightLens down: nothing listens on this port.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // FlightLens down: the port stays bound for the whole test but never listens, so
+        // connections are refused and no other test running in parallel can take it.
+        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = reserved.local_addr().unwrap().port();
         let down = Agent::new(records.clone(), Some(cfg(&format!("http://127.0.0.1:{port}"))));
         assert_eq!(down.step().await, 0);
         let log = records.lock().unwrap().log_sync("R1").unwrap().unwrap();

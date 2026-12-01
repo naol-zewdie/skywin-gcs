@@ -81,7 +81,9 @@ impl Config {
     /// (run the core from the repository or install root).
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
-        let cfg: Self = serde_yaml::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        // Windows editors (Notepad, PowerShell 5) may start the file with a byte-order mark.
+        let text = text.trim_start_matches('\u{feff}');
+        let cfg: Self = serde_yaml::from_str(text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
         cfg.validate()?;
         Ok(cfg)
     }

@@ -45,6 +45,13 @@
 - `server::testing::TempPg` starts a throwaway cluster from `tools/pgsql/bin` (portable
   EnterpriseDB build, git-ignored) or `SKYWIN_PG_BIN`. Without one, those tests print `SKIPPED`.
 - Never capture `pg_ctl start` output with pipes: the server inherits them and the call hangs.
+- `scripts/ops-demo.ps1` runs the server with seeded demo stations (`server/examples/seed.rs`).
+  Killing it (for example stopping a preview) leaves PostgreSQL running. The script reuses it,
+  or stop it with `tools\pgsql\bin\pg_ctl.exe stop -D data-ops-demo\pg`.
+- Fleet state has one implementation, `skywin_records::fleet::derive`, used by both the core
+  and the server. Change it there, not in either caller.
+- The ops pages import from `@skywin/shared/src/...` directly (not the index), so MapLibre stays
+  out of their bundle.
 
 ## Build (Windows)
 - Toolchain: `stable-x86_64-pc-windows-gnu` plus WinLibs MinGW. Dot-source `scripts/env.ps1`,

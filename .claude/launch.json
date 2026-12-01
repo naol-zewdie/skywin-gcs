@@ -4,8 +4,26 @@
     {
       "name": "skywin-gcs",
       "runtimeExecutable": "powershell",
-      "runtimeArgs": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts/demo.ps1"],
+      "runtimeArgs": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "scripts/demo.ps1"
+      ],
       "port": 8710
+    },
+    {
+      "name": "skywin-ops",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "scripts/ops-demo.ps1"
+      ],
+      "port": 8720
     }
   ]
 }

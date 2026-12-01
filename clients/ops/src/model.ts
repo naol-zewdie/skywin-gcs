@@ -1,0 +1,130 @@
+// Pure helpers for the operations pages: counts, ages, version checks and audit summaries.
+// Unknown stays unknown ("—", "never"), never shown as fine.
+
+import type { FleetState } from "@skywin/shared";
+import { DASH } from "@skywin/shared/src/format";
+import type { AuditRow, FleetEntry, StationInfo } from "./api";
+
+export const STATE_LABEL: Record<FleetState, string> = {
+  ready: "Ready",
+  check_required: "Check required",
+  in_maintenance: "In maintenance",
+  flying: "Flying",
+};
+
+export const VERDICT_LABEL: Record<string, string> = {
+  healthy: "Healthy",
+  attention: "Attention",
+  problem: "Problem",
+  insufficient_data: "Not enough data",
+};
+
+export const OUTCOME_LABEL: Record<string, string> = { completed: "Completed", partial: "Partial", aborted: "Aborted" };
+
+/** Aircraft per state, in the order the summary shows them (worst first). */
+export function stateCounts(aircraft: FleetEntry[]): { state: FleetState; n: number }[] {
+  const order: FleetState[] = ["check_required", "in_maintenance", "ready"];
+  return order.map((state) => ({ state, n: aircraft.filter((a) => a.state === state).length }));
+}
+
+/** "just now", "4 min ago", "3 h ago", "2 days ago", or "never". */
+export function ago(t: number | null | undefined, now: number): string {
+  if (t === null || t === undefined) return "never";
+  const s = Math.max(0, (now - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 48 * 3600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+/** "2026-12-01 14:03 UTC". Operations work in UTC, like the audit log. */
+export function utc(t: number | null | undefined): string {
+  if (t === null || t === undefined) return DASH;
+  const d = new Date(t);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+}
+
+/** "1 h 12 min", "8 min", "45 s". */
+export function duration(s: number | null | undefined): string {
+  if (s === null || s === undefined) return DASH;
+  if (s < 60) return `${Math.round(s)} s`;
+  const m = Math.round(s / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+export function bytes(n: number | null | undefined): string {
+  if (n === null || n === undefined) return DASH;
+  if (n < 1024) return `${n} B`;
+  if (n < 1 << 20) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1 << 20)).toFixed(1)} MB`;
+}
+
+function parts(v: string): number[] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/**
+ * How a station's software compares with the server's: "current", "outdated", or "unknown"
+ * (never reported, or not a version we can read). Newer than the server counts as current.
+ */
+export function versionState(station: string | null, server: string | null): "current" | "outdated" | "unknown" {
+  if (!station || !server) return "unknown";
+  const a = parts(station);
+  const b = parts(server);
+  if (!a || !b) return "unknown";
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] < b[i] ? "outdated" : "current";
+  }
+  return "current";
+}
+
+/** A station the server has not heard from for a day may be off, offline or misconfigured. */
+export const QUIET_MS = 24 * 3600 * 1000;
+
+export function stationQuiet(s: StationInfo, now: number): boolean {
+  return s.last_seen_utc_ms === null || now - s.last_seen_utc_ms > QUIET_MS;
+}
+
+const KIND_LABEL: Record<string, string> = {
+  core_start: "Core started",
+  login: "Signed in",
+  login_failed: "Sign-in refused",
+  logout: "Signed out",
+  command: "Command",
+  authority: "Authority",
+  alert_ack: "Alert acknowledged",
+  maintenance_done: "Maintenance done",
+  maintenance_status: "Service status",
+  poi: "Point marked",
+  poi_removed: "Point removed",
+  payload: "Payload command",
+};
+
+export function kindLabel(kind: string): string {
+  return KIND_LABEL[kind] ?? kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
+/** One line for an audit entry's detail, readable without opening the JSON. */
+export function auditSummary(e: AuditRow): string {
+  const d = (e.detail ?? {}) as Record<string, unknown>;
+  const s = (k: string) => (typeof d[k] === "string" ? (d[k] as string) : null);
+  switch (e.kind) {
+    case "maintenance_done":
+      return [s("aircraft"), s("item")?.replace(/_/g, " "), s("note")].filter(Boolean).join(" · ");
+    case "maintenance_status":
+      return `${s("aircraft") ?? "?"} ${d.in_maintenance ? "out of service" : "back in service"}${s("note") ? ` · ${s("note")}` : ""}`;
+    case "command":
+    case "authority":
+    case "payload":
+      // { request, params, tier, reason, result, detail } from the command gate.
+      return [s("request"), s("result")?.replace(/_/g, " "), s("detail"), s("reason")].filter(Boolean).join(" · ");
+    default: {
+      const flat = Object.entries(d)
+        .filter(([, v]) => v !== null && typeof v !== "object")
+        .map(([k, v]) => `${k.replace(/_/g, " ")}: ${v}`);
+      return flat.join(" · ");
+    }
+  }
+}
