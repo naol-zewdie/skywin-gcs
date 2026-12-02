@@ -1,0 +1,14 @@
+[package]
+name = "skywin-video"
+description = "Video and ISR (plan section 9): KLV (MISB ST 0601), camera footprint, click-to-geolocate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

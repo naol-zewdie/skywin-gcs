@@ -24,6 +24,8 @@
   checks every request by role and authority whatever layout sent it.
 - Procedure checks treat a missing or stale value as unknown, never as a pass. Mission
   validation reports unknown (for example terrain) instead of guessing.
+- Geolocation never guesses: no terrain data, a ray near the horizon or an accuracy radius too
+  large gives no point. Every point shown carries its accuracy radius.
 - Procedures and templates are data. Bump `version` when you change one; the version is stored
   in every mission record. Closed records never change.
 
@@ -52,6 +54,11 @@
   and the server. Change it there, not in either caller.
 - The ops pages import from `@skywin/shared/src/...` directly (not the index), so MapLibre stays
   out of their bundle.
+
+## Tests that need ffmpeg
+- ffmpeg and ffprobe are only a reference in tests (ADR 0005: no video runtime in the product).
+  `core/video/tests` finds them on the PATH or in `SKYWIN_FFMPEG_DIR`. Without them, those tests
+  print `SKIPPED`.
 
 ## Build (Windows)
 - Toolchain: `stable-x86_64-pc-windows-gnu` plus WinLibs MinGW. Dot-source `scripts/env.ps1`,

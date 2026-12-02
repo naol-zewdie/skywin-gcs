@@ -2119,6 +2119,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "skywin-video"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "skywin-proto",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "skywin-whatnext"
 version = "0.1.0"
 dependencies = [
