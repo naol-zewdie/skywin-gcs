@@ -5,6 +5,7 @@
 //! The server never talks to aircraft and never commands anything. Stations fly without it
 //! (NF-06): it only ever receives copies.
 
+pub mod bridge;
 pub mod db;
 pub mod testing;
 
@@ -48,6 +49,10 @@ pub struct Config {
     /// The built operations-centre pages (clients/ops/dist). Without it only the API is served.
     #[serde(default)]
     pub web_dir: Option<PathBuf>,
+    /// FlightLens next to the server. The server then sends every flight log a station could
+    /// not send itself and writes the verdict back (plan section 10).
+    #[serde(default)]
+    pub flightlens: Option<skywin_sync::FlightLensConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +78,9 @@ impl Config {
                  create a certificate with `skywin-server tls self-signed`, or listen on 127.0.0.1",
                 self.listen
             );
+        }
+        if let Some(f) = &self.flightlens {
+            f.validate()?;
         }
         Ok(())
     }
@@ -128,6 +136,10 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Server> {
             });
         }
     }
+    if let Some(b) = bridge::Bridge::new(app.clone()) {
+        tracing::info!(url = %app.cfg.flightlens.as_ref().map_or("", |f| f.url.as_str()), "FlightLens bridge on");
+        tokio::spawn(b.run());
+    }
     tracing::info!(%addr, tls = app.cfg.tls.is_some(), "skywin operations server listening");
     Ok(Server { addr, app })
 }
@@ -139,6 +151,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/sync/records/{id}", put(put_record))
         .route("/api/sync/records/{id}/analysis", put(put_analysis))
         .route("/api/sync/records/{id}/log", put(put_log).layer(DefaultBodyLimit::max(MAX_LOG_BYTES)))
+        .route("/api/sync/analyses", get(analyses))
         // Operations centre (user sign-in).
         .route("/api/login", post(login))
         .route("/api/stations", get(stations))
@@ -147,6 +160,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/records/{id}/log", get(record_log))
         .route("/api/audit/{station}", get(audit))
         .route("/api/fleet", get(fleet))
+        .route("/api/flightlens", get(flightlens_status))
         .route("/api/health", get(|| async { Json(json!({"ok": true, "version": skywin_proto::CORE_VERSION})) }))
         .route("/api/{*rest}", get(|| async { ApiError(StatusCode::NOT_FOUND, "no such API".into()) }))
         .layer(DefaultBodyLimit::max(16 << 20));
@@ -300,7 +314,30 @@ async fn put_log(State(app): State<Arc<App>>, h: HeaderMap, Path(id): Path<Strin
     Ok(Json(json!({ "stored": true })))
 }
 
+#[derive(Deserialize)]
+struct AnalysesQuery {
+    ids: String,
+}
+
+/// Final FlightLens analyses (from the bridge or the station itself) of this station's records.
+async fn analyses(State(app): State<Arc<App>>, h: HeaderMap, Query(q): Query<AnalysesQuery>) -> ApiResult {
+    let st = station(&app, &h).await?;
+    let ids: Vec<String> = q.ids.split(',').filter(|s| !s.is_empty()).take(200).map(String::from).collect();
+    for id in &ids {
+        valid_id(id)?;
+    }
+    Ok(Json(Value::Array(app.db.final_analyses(&st, &ids).await?)))
+}
+
 // ---- Operations centre ------------------------------------------------------------------------
+
+/// Whether the server sends logs to FlightLens, and how many wait.
+async fn flightlens_status(State(app): State<Arc<App>>, h: HeaderMap) -> ApiResult {
+    user(&app, &h)?;
+    let mut s = app.db.bridge_status().await?;
+    s["configured"] = json!(app.cfg.flightlens.is_some());
+    Ok(Json(s))
+}
 
 #[derive(Deserialize)]
 struct Login {

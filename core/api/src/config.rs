@@ -108,6 +108,9 @@ impl Config {
         if let Some(o) = &self.ops_server {
             o.validate()?;
         }
+        if let Some(f) = &self.flightlens {
+            f.validate()?;
+        }
         if !skywin_auth::valid_station(&self.station_name) {
             anyhow::bail!("station_name must be 1-32 letters, digits, '-' or '_'");
         }

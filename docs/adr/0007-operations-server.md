@@ -59,7 +59,12 @@ views. Stations must fly without it (NF-06). The plan allows Rust or Python (Fas
   same rules file, so the two views cannot drift apart.
 - **The operations pages** (`clients/ops`) are served by the server from `web_dir` and are
   read-only.
+- **FlightLens bridge.**
+  - **What it sends:** the server sends each log no station has sent itself to FlightLens's upload API, and stores the verdict.
+  - **Verdicts back to stations:** stations pull final verdicts back, since the server never pushes to stations.
+  - **No downgrades:** a final analysis on the server is never replaced by one that is still waiting.
+  - **De-duplication:** FlightLens de-duplicates logs by content, so a station and the server both sending one is harmless.
+  - **HTTPS:** an `https://` FlightLens needs `ca_file`, as the station's link to this server does. Skywin trusts no built-in certificate authorities.
 - **Still open:**
-  - the FlightLens bridge on the server (stations still post logs to FlightLens themselves);
   - the remote viewer relay (live state and video);
   - the Docker Compose deployment.

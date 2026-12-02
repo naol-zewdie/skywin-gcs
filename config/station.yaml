@@ -24,6 +24,8 @@ maintenance_file: config/maintenance.yaml # maintenance rules (DP-03)
 flightlens:
   url: http://127.0.0.1:3001
   poll_s: 5
+  # For an https:// FlightLens, the certificate (or internal CA) to trust:
+  # ca_file: config/flightlens.pem
 # Operations server (phase 4): closed records, FlightLens results, flight logs and the audit
 # log are copied there whenever it is reachable. Optional; the station flies without it.
 # Register the station on the server (`skywin-server stations add field-station-1`), save the

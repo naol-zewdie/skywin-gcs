@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Icon } from "@skywin/shared/src/components/Icon";
 import { DASH } from "@skywin/shared/src/format";
 import type { OpsApi, RecordDetail, RecordRow } from "./api";
-import { bytes, duration, OUTCOME_LABEL, utc } from "./model";
+import { bytes, duration, flightlensLine, OUTCOME_LABEL, utc } from "./model";
 import { PageHead } from "./PageHead";
 import { useLoad, useNow } from "./useLoad";
 import { go } from "./App";
@@ -174,6 +174,8 @@ export function RecordsPage({ api, selected, station, aircraft }: { api: OpsApi;
   const load = useLoad(() => api.records({ station: station ?? undefined, aircraft: aircraft ?? undefined }), [api, station, aircraft]);
   const stations = useLoad(() => api.stations(), [api], 0);
   const fleet = useLoad(() => api.fleet(), [api], 0);
+  const fl = useLoad(() => api.flightlens(), [api]);
+  const flLine = flightlensLine(fl.data);
   const filters = { station, aircraft };
   const set = (k: "station" | "aircraft", v: string) => go("records", selected, { ...filters, [k]: v || null });
   const rows = load.data;
@@ -195,6 +197,12 @@ export function RecordsPage({ api, selected, station, aircraft }: { api: OpsApi;
             ))}
           </select>
         </PageHead>
+        {flLine && (
+          <p className={`callout ${flLine.warn ? "warn" : "ok"}`}>
+            <Icon name={flLine.warn ? "alert" : "info"} size={16} />
+            {flLine.text}
+          </p>
+        )}
         {rows && (
           <section className="card">
             <table className="table">

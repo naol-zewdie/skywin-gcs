@@ -2,7 +2,7 @@
 //! hash chain; closed records are immutable apart from their FlightLens analysis.
 
 use serde_json::{json, Value};
-use skywin_proto::api::{LogSync, RecordSummary};
+use skywin_proto::api::{LogSync, RecordSummary, SyncState};
 use skywin_recorder::AuditEntry;
 use skywin_records::fleet::{Flight, History};
 use std::collections::HashMap;
@@ -89,7 +89,28 @@ const MIGRATIONS: &[&str] = &[
      );",
     // 2: the software version each station last reported.
     "ALTER TABLE stations ADD COLUMN version TEXT;",
+    // 3: FlightLens bridge jobs (the server sends logs stations could not).
+    "CREATE TABLE flightlens_jobs (
+        record_id TEXT PRIMARY KEY REFERENCES records(id),
+        flightlens_id TEXT,
+        attempts INT NOT NULL DEFAULT 0,
+        next_try_utc_ms BIGINT NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_utc_ms BIGINT NOT NULL
+     );",
 ];
+
+/// A flight log the server should send to FlightLens, or whose verdict it is waiting for.
+#[derive(Debug, Clone)]
+pub struct BridgeJob {
+    pub record_id: String,
+    pub aircraft_name: String,
+    pub log_path: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub flightlens_id: Option<String>,
+    pub attempts: u32,
+}
 
 pub struct Db {
     client: Mutex<Client>,
@@ -355,11 +376,119 @@ impl Db {
         Ok(())
     }
 
+    /// A station's analysis. A final one (done or failed) is never replaced by one that is
+    /// still waiting: the server may already have the verdict from FlightLens.
     pub async fn put_analysis(&self, station: &str, id: &str, a: &LogSync) -> DbResult<()> {
         self.own_record(station, id).await?;
         let v = serde_json::to_value(a).expect("serialisable");
+        let is_final = matches!(a.state, SyncState::Done | SyncState::Failed);
+        self.client
+            .lock()
+            .await
+            .execute(
+                "UPDATE records SET analysis = $2 WHERE id = $1
+                 AND ($3 OR analysis IS NULL OR COALESCE(analysis->>'state', '') NOT IN ('done', 'failed'))",
+                &[&id, &v, &is_final],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The server's own analysis (FlightLens bridge).
+    pub async fn set_analysis(&self, id: &str, a: &LogSync) -> DbResult<()> {
+        let v = serde_json::to_value(a).expect("serialisable");
         self.client.lock().await.execute("UPDATE records SET analysis = $2 WHERE id = $1", &[&id, &v]).await?;
         Ok(())
+    }
+
+    /// Final analyses of this station's records among `ids`, for the station to write back.
+    pub async fn final_analyses(&self, station: &str, ids: &[String]) -> DbResult<Vec<Value>> {
+        let rows = self
+            .client
+            .lock()
+            .await
+            .query(
+                "SELECT id, analysis FROM records WHERE station = $1 AND id = ANY($2)
+                 AND analysis->>'state' IN ('done', 'failed')",
+                &[&station, &ids],
+            )
+            .await?;
+        Ok(rows.iter().map(|r| json!({ "record_id": r.get::<_, String>(0), "analysis": r.get::<_, Value>(1) })).collect())
+    }
+
+    /// Logs held here that no one has sent to FlightLens (the station's analysis is missing or
+    /// still queued), plus the ones the server is waiting on, whose time has come.
+    pub async fn bridge_due(&self, now: u64) -> DbResult<Vec<BridgeJob>> {
+        let rows = self
+            .client
+            .lock()
+            .await
+            .query(
+                "SELECT r.id, r.aircraft_name, l.path, l.sha256, l.size_bytes, j.flightlens_id, COALESCE(j.attempts, 0)
+                 FROM records r JOIN logs l ON l.record_id = r.id
+                 LEFT JOIN flightlens_jobs j ON j.record_id = r.id
+                 WHERE (r.analysis IS NULL OR r.analysis->>'state' = 'queued')
+                   AND (j.flightlens_id IS NOT NULL OR COALESCE(j.next_try_utc_ms, 0) <= $1)
+                 ORDER BY r.closed_utc_ms LIMIT 50",
+                &[&(now as i64)],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|r| BridgeJob {
+                record_id: r.get(0),
+                aircraft_name: r.get(1),
+                log_path: r.get(2),
+                sha256: r.get(3),
+                size_bytes: r.get::<_, i64>(4) as u64,
+                flightlens_id: r.get(5),
+                attempts: r.get::<_, i32>(6) as u32,
+            })
+            .collect())
+    }
+
+    pub async fn bridge_uploaded(&self, id: &str, flightlens_id: &str) -> DbResult<()> {
+        self.client
+            .lock()
+            .await
+            .execute(
+                "INSERT INTO flightlens_jobs (record_id, flightlens_id, updated_utc_ms) VALUES ($1, $2, $3)
+                 ON CONFLICT (record_id) DO UPDATE SET flightlens_id = $2, last_error = NULL, updated_utc_ms = $3",
+                &[&id, &flightlens_id, &now()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn bridge_retry(&self, id: &str, error: &str, next_try: u64) -> DbResult<()> {
+        self.client
+            .lock()
+            .await
+            .execute(
+                "INSERT INTO flightlens_jobs (record_id, attempts, next_try_utc_ms, last_error, updated_utc_ms) VALUES ($1, 1, $2, $3, $4)
+                 ON CONFLICT (record_id) DO UPDATE SET attempts = flightlens_jobs.attempts + 1, next_try_utc_ms = $2, last_error = $3, updated_utc_ms = $4",
+                &[&id, &(next_try as i64), &error, &now()],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The bridge's state for the operations pages: logs waiting, and the latest error.
+    pub async fn bridge_status(&self) -> DbResult<Value> {
+        let c = self.client.lock().await;
+        let waiting: i64 = c
+            .query_one(
+                "SELECT COUNT(*) FROM records r JOIN logs l ON l.record_id = r.id
+                 WHERE r.analysis IS NULL OR r.analysis->>'state' = 'queued'",
+                &[],
+            )
+            .await?
+            .get(0);
+        let error: Option<String> = c
+            .query_opt("SELECT last_error FROM flightlens_jobs WHERE last_error IS NOT NULL ORDER BY updated_utc_ms DESC LIMIT 1", &[])
+            .await?
+            .and_then(|r| r.get(0));
+        Ok(json!({ "waiting": waiting, "last_error": error }))
     }
 
     /// The log already held for this record, if any: (sha256, path).

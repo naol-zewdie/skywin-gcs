@@ -637,6 +637,20 @@ impl Records {
     }
 
     /// Closed records the server does not fully have yet (whatever their retry time).
+    /// Records whose flight log the operations server holds but which have no FlightLens
+    /// verdict here yet (no FlightLens reachable from this station): the server may have one.
+    pub fn awaiting_server_verdict(&self) -> Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT y.record_id FROM sync y JOIN ops_sync o ON o.record_id = y.record_id
+                 WHERE y.state = 'queued' AND o.log_sent = 1 ORDER BY y.updated_utc_ms LIMIT 100",
+            )
+            .map_err(err)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+    }
+
     pub fn ops_pending(&self) -> Result<u32> {
         Ok(self.ops_due(u64::MAX / 2)?.len() as u32)
     }

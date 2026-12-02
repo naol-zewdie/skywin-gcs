@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuditRow, FleetEntry, StationInfo } from "./api";
-import { ago, auditSummary, duration, stateCounts, stationQuiet, utc, versionState } from "./model";
+import { ago, auditSummary, duration, flightlensLine, stateCounts, stationQuiet, utc, versionState } from "./model";
 
 const H = 3_600_000;
 
@@ -60,6 +60,18 @@ describe("fleet", () => {
       { state: "in_maintenance", n: 0 },
       { state: "ready", n: 2 },
     ]);
+  });
+});
+
+describe("flightlensLine", () => {
+  it("says nothing when nothing waits", () => {
+    expect(flightlensLine(null)).toBeNull();
+    expect(flightlensLine({ configured: true, waiting: 0, last_error: null })).toBeNull();
+  });
+  it("warns when logs wait and the server cannot send them", () => {
+    expect(flightlensLine({ configured: false, waiting: 2, last_error: null })).toMatchObject({ warn: true });
+    expect(flightlensLine({ configured: true, waiting: 1, last_error: "FlightLens not reachable" })?.text).toBe("1 flight log waits for FlightLens: FlightLens not reachable");
+    expect(flightlensLine({ configured: true, waiting: 3, last_error: null })).toEqual({ text: "3 flight logs wait for FlightLens analysis.", warn: false });
   });
 });
 

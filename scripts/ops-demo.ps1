@@ -1,6 +1,7 @@
 # Operations-server demo: a throwaway PostgreSQL from tools/pgsql, skywin-server with the
 # operations pages at http://127.0.0.1:8720, and three demo field stations that deliver
-# flights, FlightLens verdicts and maintenance through the real sync agent.
+# flights, FlightLens verdicts and maintenance through the real sync agent. Flights still without
+# a verdict go to FlightLens at http://127.0.0.1:3001 through the server's bridge, when it runs.
 #
 # Demo account (demo only): ops / skywin-demo. Everything lives in data-ops-demo/ (git-ignored);
 # delete that folder to start over. If the script is killed rather than stopped with Ctrl+C, the
@@ -42,6 +43,10 @@ data_dir: $d/server
 users_file: $d/users.yaml
 maintenance_file: config/maintenance.yaml
 web_dir: clients/ops/dist
+# FlightLens on this machine (run it separately); without it the logs wait, as in the field.
+flightlens:
+  url: http://127.0.0.1:3001
+  poll_s: 5
 "@
   [IO.File]::WriteAllText($cfg, $yaml)  # UTF-8 without a byte-order mark
   "skywin-demo" | & $server -c $cfg users add ops --name "Ops Officer" --role observer
@@ -61,7 +66,12 @@ try {
     try { Invoke-RestMethod "http://127.0.0.1:8720/api/health" | Out-Null; $up = $true; break } catch { Start-Sleep -Milliseconds 200 }
   }
   if (-not $up) { Write-Error "skywin-server did not start; see the message above." }
-  if ($fresh) { & ".\target\debug\examples\seed.exe" $db "http://127.0.0.1:8720" }
+  if ($fresh) {
+    # A real telemetry log from an earlier simulation session, if there is one.
+    $tlog = Get-ChildItem "data\sessions\*\telemetry.tlog" -ErrorAction SilentlyContinue | Sort-Object Length -Descending | Select-Object -First 1
+    if ($tlog) { $env:SKYWIN_SEED_TLOG = $tlog.FullName }
+    & ".\target\debug\examples\seed.exe" $db "http://127.0.0.1:8720"
+  }
   Write-Host "Operations pages: http://127.0.0.1:8720  (ops / skywin-demo)"
   Wait-Process -Id $srv.Id
 } finally {

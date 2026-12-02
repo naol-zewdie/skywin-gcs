@@ -27,3 +27,11 @@ maintenance_file: config/maintenance.yaml
 
 # The operations-centre pages (npm --prefix clients run build). Without it only the API is served.
 web_dir: clients/ops/dist
+
+# FlightLens next to the server: every flight log a station could not send itself goes there,
+# and the verdict comes back to the station on its next sync. Leave out to switch off.
+flightlens:
+  url: http://flightlens:3001
+  # report_base: https://flightlens.skywin.local   # link shown to operators, if different
+  # An https:// url needs the FlightLens certificate (or internal CA) to trust:
+  # ca_file: config/flightlens.pem

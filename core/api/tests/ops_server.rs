@@ -22,6 +22,7 @@ async fn the_core_delivers_its_audit_log_and_reports_progress() {
             users_file: scratch.join("users.yaml"),
             maintenance_file: None,
             web_dir: None,
+            flightlens: None,
         },
         users(),
     )

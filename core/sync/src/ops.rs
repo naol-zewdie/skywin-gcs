@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use skywin_proto::api::OpsSyncStatus;
+use skywin_proto::api::{LogSync, OpsSyncStatus, SyncState};
 use skywin_records::{OpsJob, Records};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -209,6 +209,34 @@ impl OpsAgent {
         Ok(())
     }
 
+    /// Verdicts the server got from FlightLens for logs this station could not send there
+    /// itself. Written into the record exactly as if this station had polled FlightLens.
+    async fn server_verdicts(&self) -> Result<usize, Failure> {
+        let ids = self.records.lock().unwrap().awaiting_server_verdict().unwrap_or_default();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let answer = self.send(self.req(reqwest::Method::GET, &format!("/api/sync/analyses?ids={}", ids.join(",")))).await?;
+        let mut n = 0;
+        for a in answer.as_array().into_iter().flatten() {
+            let (Some(id), Ok(log)) = (a["record_id"].as_str(), serde_json::from_value::<LogSync>(a["analysis"].clone())) else { continue };
+            if !ids.iter().any(|x| x == id) {
+                continue;
+            }
+            let r = self.records.lock().unwrap();
+            let done = match log.state {
+                SyncState::Done => r.sync_done(id, log.verdict.as_deref(), log.score, log.problems, log.attentions, log.report_url.as_deref().unwrap_or("")),
+                SyncState::Failed => r.sync_failed(id, log.last_error.as_deref().unwrap_or("FlightLens could not analyse the log")),
+                _ => continue,
+            };
+            if done.is_ok() {
+                tracing::info!(record = %id, verdict = ?log.verdict, "FlightLens verdict received through the operations server");
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     /// One pass: audit first, then every due record. Returns records delivered.
     pub async fn step(&self) -> usize {
         let now = skywin_proto::time::utc_ms();
@@ -260,6 +288,16 @@ impl OpsAgent {
                         break;
                     }
                 }
+            }
+        }
+        if reachable {
+            match self.server_verdicts().await {
+                Ok(_) => {}
+                Err(Failure::Unreachable(e)) => {
+                    reachable = false;
+                    last_error = Some(e);
+                }
+                Err(Failure::Refused(e)) => tracing::warn!(error = %e, "verdicts from the operations server not read"),
             }
         }
         self.set_status(|s| {

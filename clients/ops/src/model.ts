@@ -3,7 +3,7 @@
 
 import type { FleetState } from "@skywin/shared";
 import { DASH } from "@skywin/shared/src/format";
-import type { AuditRow, FleetEntry, StationInfo } from "./api";
+import type { AuditRow, FleetEntry, FlightLensStatus, StationInfo } from "./api";
 
 export const STATE_LABEL: Record<FleetState, string> = {
   ready: "Ready",
@@ -78,6 +78,19 @@ export function versionState(station: string | null, server: string | null): "cu
     if (a[i] !== b[i]) return a[i] < b[i] ? "outdated" : "current";
   }
   return "current";
+}
+
+/**
+ * One line on FlightLens analysis for the records page, or null when there is nothing to say.
+ * Logs waiting with no FlightLens on the server is said plainly, never hidden.
+ */
+export function flightlensLine(s: FlightLensStatus | null): { text: string; warn: boolean } | null {
+  if (!s) return null;
+  if (s.waiting === 0) return null;
+  const n = s.waiting === 1 ? "1 flight log waits" : `${s.waiting} flight logs wait`;
+  if (!s.configured) return { text: `${n} for FlightLens. FlightLens is not set up on this server, so only stations that reach it themselves get verdicts.`, warn: true };
+  if (s.last_error) return { text: `${n} for FlightLens: ${s.last_error}`, warn: true };
+  return { text: `${n} for FlightLens analysis.`, warn: false };
 }
 
 /** A station the server has not heard from for a day may be off, offline or misconfigured. */

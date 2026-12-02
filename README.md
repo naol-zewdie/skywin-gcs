@@ -5,7 +5,7 @@ aircraft links and enforces every safety rule. Pilot, payload, commander and bro
 are clients of the core. QGroundControl remains the tool for setup and calibration.
 
 This repository holds **phases 0–3** of the build plan (the single-operator MVP plus the data
-platform) and the first four rounds of **phase 4** (multi-operator and server). It contains:
+platform) and the first five rounds of **phase 4** (multi-operator and server). It contains:
 - the core service;
 - the pilot station;
 - mission templates with upload and read-back;
@@ -18,7 +18,8 @@ platform) and the first four rounds of **phase 4** (multi-operator and server). 
 - command handover between stations, a payload (camera) station, commander and viewer layouts;
 - encrypted station connections (HTTPS/WSS);
 - the operations server: records, flight logs and audit logs from every station, in PostgreSQL,
-  with operations-centre pages for the fleet, records, stations and audit logs;
+  with operations-centre pages for the fleet, records, stations and audit logs, and a FlightLens
+  bridge for logs stations could not send themselves;
 - the simulation and link-fault tools.
 
 Verification status, including what is still open:
@@ -111,6 +112,9 @@ The server also serves the operations-centre pages (`web_dir: clients/ops/dist`;
 - which stations run outdated software;
 - each station's audit log.
 
+With `flightlens: {url: …}` in the server config, the server sends every flight log a station
+could not send to FlightLens, and the station gets the verdict back on its next sync.
+
 To try it with demo data:
 
 ```powershell
@@ -119,7 +123,8 @@ To try it with demo data:
 
 This starts a throwaway PostgreSQL from `tools/pgsql` and the server on http://127.0.0.1:8720
 (sign in as `ops` / `skywin-demo`). It also has three demo stations deliver flights,
-FlightLens verdicts and maintenance through the real sync agent.
+FlightLens verdicts and maintenance through the real sync agent. If FlightLens runs on :3001, the
+flights still waiting for a verdict carry a real simulation tlog and go through the bridge.
 
 Tests that need PostgreSQL use the portable EnterpriseDB build unpacked into `tools/pgsql`
 (git-ignored), or the binaries in `SKYWIN_PG_BIN`.

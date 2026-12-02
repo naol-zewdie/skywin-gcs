@@ -48,6 +48,8 @@ export type AuditRow = {
   hash: string;
 };
 
+export type FlightLensStatus = { configured: boolean; waiting: number; last_error: string | null };
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -131,6 +133,7 @@ export class OpsApi {
     q.set("limit", "500");
     return this.get<RecordRow[]>(`/api/records?${q}`);
   }
+  flightlens = () => this.get<FlightLensStatus>("/api/flightlens");
   audit = (station: string, from: number, limit: number) =>
     this.get<AuditRow[]>(`/api/audit/${encodeURIComponent(station)}?from=${from}&limit=${limit}`);
 

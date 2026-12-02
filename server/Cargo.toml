@@ -15,6 +15,7 @@ skywin-recorder.workspace = true
 skywin-auth.workspace = true
 skywin-tls.workspace = true
 skywin-records.workspace = true
+skywin-sync.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
@@ -31,5 +32,5 @@ getrandom = "0.2"
 tower-http = { version = "0.6", features = ["fs"] }
 
 [dev-dependencies]
-skywin-sync.workspace = true
+axum = { version = "0.8", features = ["multipart"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }

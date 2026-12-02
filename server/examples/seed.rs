@@ -4,7 +4,8 @@
 //!   cargo run -p skywin-server --example seed -- <database_url> <server_url>
 //!
 //! The server must be running (`skywin-server serve`) against the same database. Run it once
-//! on an empty database; station keys are replaced each time.
+//! on an empty database; station keys are replaced each time. With SKYWIN_SEED_TLOG set to a
+//! real telemetry log, flights without a verdict carry it, for the server's FlightLens bridge.
 
 use serde_json::json;
 use skywin_proto::api::MissionOutcome;
@@ -34,6 +35,7 @@ async fn main() -> anyhow::Result<()> {
     let db = Db::connect(&db_url).await?;
     let now = skywin_proto::time::utc_ms();
     let scratch = std::env::temp_dir().join(format!("skywin-seed-{now}"));
+    let real_tlog = std::env::var_os("SKYWIN_SEED_TLOG").map(std::fs::read).transpose()?;
 
     let f = |aircraft, days_ago, hours, battery, verdict, outcome| Flight { aircraft, days_ago, hours, battery, verdict, outcome };
     use MissionOutcome::*;
@@ -96,7 +98,12 @@ async fn main() -> anyhow::Result<()> {
                 .append("command", &pilot, Some(1), json!({"request": "takeoff", "tier": 2, "result": "accepted", "detail": null}))
                 .map_err(anyhow::Error::msg)?;
             if fl.hours > 0.0 {
-                let bytes: Vec<u8> = (0..(20_000 + i as u32 * 900)).flat_map(|x| x.to_le_bytes()).collect();
+                // Flights still waiting for a verdict get a real telemetry log when one is given
+                // (SKYWIN_SEED_TLOG), so the server's FlightLens bridge has something to analyse.
+                let bytes: Vec<u8> = match (&real_tlog, fl.verdict) {
+                    (Some(real), None) => real.clone(),
+                    _ => (0..(20_000 + i as u32 * 900)).flat_map(|x| x.to_le_bytes()).collect(),
+                };
                 let path = dir.join(format!("{id}.tlog"));
                 std::fs::write(&path, &bytes)?;
                 records

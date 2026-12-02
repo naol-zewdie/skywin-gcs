@@ -39,6 +39,7 @@ fn server_config(pg: &TempPg, listen: &str) -> Config {
         users_file: dir.join("users.yaml"),
         maintenance_file: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/maintenance.yaml")),
         web_dir: None,
+        flightlens: None,
     }
 }
 
@@ -317,6 +318,7 @@ fn the_server_refuses_to_listen_on_the_network_without_tls() {
         users_file: "u".into(),
         maintenance_file: None,
         web_dir: None,
+        flightlens: None,
     };
     assert!(cfg.validate().unwrap_err().to_string().contains("needs tls"));
 }

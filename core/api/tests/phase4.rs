@@ -142,6 +142,9 @@ async fn remote_viewers_get_fewer_updates() {
     fast.wait_connected().await;
 
     async fn count(c: &mut Client, secs: u64) -> u32 {
+        // Drop what queued up since sign-in, so only snapshots sent in the window count (a busy
+        // machine otherwise counts a backlog as if the cap had been broken).
+        while tokio::time::timeout(Duration::from_millis(50), c.recv()).await.is_ok() {}
         let end = Instant::now() + Duration::from_secs(secs);
         let mut n = 0;
         while Instant::now() < end {
