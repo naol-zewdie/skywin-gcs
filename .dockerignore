@@ -1,0 +1,16 @@
+# Docker build context is the repository root (deploy/server.Dockerfile).
+target/
+**/node_modules/
+**/dist/
+data/
+data-server/
+data-ops-demo/
+tools/
+.git/
+.claude/
+config/server.yaml
+config/tls/
+config/tls-server/
+config/ops.key
+deploy/.env
+*.tlog

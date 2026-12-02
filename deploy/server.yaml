@@ -1,0 +1,19 @@
+# Operations server configuration inside the container (deploy/compose.yaml).
+# The database password is not here: compose passes the whole URL in SKYWIN_DATABASE_URL.
+
+listen: 0.0.0.0:8720
+tls:
+  cert: /var/lib/skywin/tls/cert.pem
+  key: /var/lib/skywin/tls/key.pem
+
+database_url: postgres://skywin@db:5432/skywin   # replaced by SKYWIN_DATABASE_URL
+
+data_dir: /var/lib/skywin/logs
+users_file: /var/lib/skywin/users.yaml
+maintenance_file: /etc/skywin/maintenance.yaml
+web_dir: /usr/share/skywin/ops
+
+flightlens:
+  url: http://flightlens:8000
+  # Where operators open reports: FlightLens is published on this host's port 3001, localhost only.
+  report_base: http://localhost:3001

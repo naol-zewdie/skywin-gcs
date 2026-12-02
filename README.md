@@ -126,6 +126,9 @@ This starts a throwaway PostgreSQL from `tools/pgsql` and the server on http://1
 FlightLens verdicts and maintenance through the real sync agent. If FlightLens runs on :3001, the
 flights still waiting for a verdict carry a real simulation tlog and go through the bridge.
 
+On a Linux host, `deploy/compose.yaml` runs the server, PostgreSQL and FlightLens together; see
+[docs/deploy.md](docs/deploy.md).
+
 Tests that need PostgreSQL use the portable EnterpriseDB build unpacked into `tools/pgsql`
 (git-ignored), or the binaries in `SKYWIN_PG_BIN`.
 

@@ -66,7 +66,14 @@ impl Config {
         let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
         // Windows editors (Notepad, PowerShell 5) may start the file with a byte-order mark.
         let text = text.trim_start_matches('\u{feff}');
-        let cfg: Self = serde_yaml::from_str(text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        let mut cfg: Self = serde_yaml::from_str(text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+        // Containers pass the database URL (with its password) in the environment, so the
+        // config file holds no secret.
+        if let Ok(url) = std::env::var("SKYWIN_DATABASE_URL")
+            && !url.is_empty()
+        {
+            cfg.database_url = url;
+        }
         cfg.validate()?;
         Ok(cfg)
     }

@@ -1,0 +1,64 @@
+# Skywin operations server, PostgreSQL and FlightLens (plan section 14).
+# Setup and first start: docs/deploy.md. In short, from this folder:
+#   cp .env.example .env            # then set POSTGRES_PASSWORD
+#   docker compose run --rm server tls self-signed --name ops.example.org --out /var/lib/skywin/tls
+#   docker compose run --rm server stations add field-station-1
+#   docker compose up -d
+name: skywin-ops
+
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: skywin
+      POSTGRES_DB: skywin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "skywin", "-d", "skywin"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    # Not published: only the server reaches it, on this network.
+
+  flightlens:
+    build:
+      context: .
+      dockerfile: flightlens.Dockerfile
+    image: skywin/flightlens:local
+    environment:
+      # The server calls it as "flightlens"; operators open reports on localhost.
+      FLIGHTLENS_ALLOWED_HOSTS: flightlens
+    ports:
+      # FlightLens has no login, so it is published on this computer only.
+      - "127.0.0.1:${FLIGHTLENS_PORT:-3001}:8000"
+    volumes:
+      - flightlens:/data
+    restart: unless-stopped
+    stop_grace_period: 45s
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/server.Dockerfile
+    image: skywin/server:local
+    environment:
+      SKYWIN_DATABASE_URL: postgres://skywin:${POSTGRES_PASSWORD}@db:5432/skywin
+      RUST_LOG: info
+    depends_on:
+      db:
+        condition: service_healthy
+      flightlens:
+        condition: service_started
+    ports:
+      - "${SKYWIN_PORT:-8720}:8720"
+    volumes:
+      - state:/var/lib/skywin
+    restart: unless-stopped
+
+volumes:
+  db:
+  flightlens:
+  state:

@@ -67,4 +67,4 @@ views. Stations must fly without it (NF-06). The plan allows Rust or Python (Fas
   - **HTTPS:** an `https://` FlightLens needs `ca_file`, as the station's link to this server does. Skywin trusts no built-in certificate authorities.
 - **Still open:**
   - the remote viewer relay (live state and video);
-  - the Docker Compose deployment.
+  - running the Docker Compose deployment (`deploy/`) once on a Linux host; it is written but has not been run.
