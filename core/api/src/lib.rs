@@ -6,6 +6,7 @@
 pub mod config;
 mod ops;
 pub use skywin_tls as tls;
+pub mod video;
 mod ws;
 
 use anyhow::Context;
@@ -74,6 +75,10 @@ pub struct App {
     pub pending: Mutex<HashMap<String, ops::Pending>>,
     /// Alerts already written into a record: (record, alert id, count).
     recorded_alerts: Mutex<HashSet<(String, u32, u32)>>,
+
+    // Phase 5
+    /// The payload's video, when configured.
+    pub video: Option<video::Video>,
 }
 
 impl App {
@@ -141,9 +146,25 @@ impl App {
         if let Some(Err(e)) = started {
             tracing::warn!(error = %e, record, "flight log not started");
         }
+        // The payload's video goes into the same record (plan section 9: recording runs for
+        // the whole procedure, from pre-flight to post-flight).
+        if let Some(v) = &self.video
+            && let Some(file) = v.start_recording(&self.cfg.data_dir.join("records"), record, aircraft)
+        {
+            let _ = self.records.lock().unwrap().event(record, skywin_proto::time::utc_ms(), "video", &format!("video recording started: {file}"));
+        }
     }
 
     /// Finish the record's flight log and queue it for FlightLens (DP-02).
+    /// Stop the record's video recording and note it in the record. Call before closing the
+    /// record: a closed record takes no more events.
+    pub fn finish_video(&self, record: &str) {
+        if let Some((file, bytes)) = self.video.as_ref().and_then(|v| v.stop_recording(record)) {
+            let text = format!("video recorded: {file} ({:.1} MB)", bytes as f64 / 1e6);
+            let _ = self.records.lock().unwrap().event(record, skywin_proto::time::utc_ms(), "video", &text);
+        }
+    }
+
     pub fn queue_flight_log(&self, record: &str) {
         let log = self.recorder.lock().unwrap().as_mut().and_then(|r| r.finish_flight_log(record));
         if let Some(l) = log {
@@ -230,6 +251,10 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     let (alert_list, _) = watch::channel::<Arc<str>>(Arc::from(""));
     let (notices, _) = broadcast::channel(64);
     let (mission_tx, _) = broadcast::channel(256);
+    let video = match cfg.video.clone() {
+        Some(v) => Some(video::Video::start(v).await?),
+        None => None,
+    };
     let app = Arc::new(App {
         alerts: Mutex::new(AlertEngine::new(cfg.alerts.clone())),
         missions: Mutex::new(Missions::new(templates, cfg.mission_limits.clone())),
@@ -257,6 +282,7 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         mission_locks: Mutex::new(HashMap::new()),
         pending: Mutex::new(HashMap::new()),
         recorded_alerts: Mutex::new(HashSet::new()),
+        video,
     });
     let hooks: std::sync::Weak<dyn CommandHooks> = Arc::downgrade(&app) as std::sync::Weak<dyn CommandHooks>;
     app.commands.set_hooks(hooks);
@@ -511,6 +537,12 @@ fn state_tick(app: &App) {
                 }
                 a.run = Some(run.state());
             }
+        }
+    }
+    // The payload's video: link status, footprint and frame centre.
+    if let Some(v) = &app.video {
+        for a in aircraft.iter_mut().filter(|a| a.system_id == v.cfg.aircraft) {
+            a.video = Some(v.state(a, utc));
         }
     }
     {

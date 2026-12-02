@@ -3,6 +3,7 @@ import type { BatteryInfo } from "./BatteryInfo";
 import type { CommandOutcome } from "./CommandOutcome";
 import type { ConfirmRequest } from "./ConfirmRequest";
 import type { FleetAircraft } from "./FleetAircraft";
+import type { GeoPoint } from "./GeoPoint";
 import type { MissionPlan } from "./MissionPlan";
 import type { ProcedureInfo } from "./ProcedureInfo";
 import type { RecordListItem } from "./RecordListItem";
@@ -11,4 +12,4 @@ import type { SessionInfo } from "./SessionInfo";
 import type { TemplateInfo } from "./TemplateInfo";
 import type { ValidationReport } from "./ValidationReport";
 
-export type Reply = { "status": "ok", detail: string | null, } | { "status": "logged_in", session: SessionInfo, } | { "status": "confirm_required", confirm: ConfirmRequest, } | { "status": "command_result", outcome: CommandOutcome, detail: string, } | { "status": "error", code: string, message: string, } | { "status": "templates", templates: Array<TemplateInfo>, procedures: Array<ProcedureInfo>, } | { "status": "mission_planned", plan: MissionPlan, validation: ValidationReport, } | { "status": "records", records: Array<RecordListItem>, } | { "status": "record", record: RecordSummary, } | { "status": "fleet", aircraft: Array<FleetAircraft>, batteries: Array<BatteryInfo>, flightlens: string | null, };
+export type Reply = { "status": "ok", detail: string | null, } | { "status": "logged_in", session: SessionInfo, } | { "status": "confirm_required", confirm: ConfirmRequest, } | { "status": "command_result", outcome: CommandOutcome, detail: string, } | { "status": "error", code: string, message: string, } | { "status": "templates", templates: Array<TemplateInfo>, procedures: Array<ProcedureInfo>, } | { "status": "mission_planned", plan: MissionPlan, validation: ValidationReport, } | { "status": "records", records: Array<RecordListItem>, } | { "status": "record", record: RecordSummary, } | { "status": "fleet", aircraft: Array<FleetAircraft>, batteries: Array<BatteryInfo>, flightlens: string | null, } | { "status": "geolocated", point: GeoPoint, source: string, };

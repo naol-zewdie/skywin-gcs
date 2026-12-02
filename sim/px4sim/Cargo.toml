@@ -11,4 +11,5 @@ path = "src/main.rs"
 
 [dependencies]
 skywin-proto.workspace = true
+skywin-video.workspace = true
 tokio.workspace = true

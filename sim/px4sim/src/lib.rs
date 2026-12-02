@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
+pub mod video;
+
 #[derive(Debug, Clone)]
 pub struct SimConfig {
     pub system_id: u8,
@@ -23,6 +25,8 @@ pub struct SimConfig {
     pub home_alt_amsl: f32,
     /// Speed-up factor for battery drain (1.0 = realistic).
     pub battery_drain: f32,
+    /// A simulated payload sending video with KLV. Off by default.
+    pub video: Option<video::SimVideo>,
 }
 
 impl Default for SimConfig {
@@ -35,6 +39,7 @@ impl Default for SimConfig {
             home_lon: 38.7578,
             home_alt_amsl: 2355.0,
             battery_drain: 1.0,
+            video: None,
         }
     }
 }
@@ -51,6 +56,8 @@ pub struct Faults {
     pub ignore_commands: bool,
     /// Report a wrong altitude for one item on read-back (verification tests).
     pub corrupt_readback: bool,
+    /// The simulated payload stops sending KLV (video continues).
+    pub klv_off: bool,
 }
 
 const CAPACITY_MAH: f32 = 5000.0;
@@ -671,6 +678,15 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
         v
     }));
     let commands_received = Arc::new(Mutex::new(0u32));
+    if let Some(vc) = cfg.video.clone() {
+        let home = video::Home { lat: cfg.home_lat, lon: cfg.home_lon, alt_amsl: cfg.home_alt_amsl as f64, system_id: cfg.system_id };
+        let (v, f) = (vehicle.clone(), faults.clone());
+        tokio::spawn(async move {
+            if let Err(e) = video::run(vc, home, v, f).await {
+                eprintln!("px4sim: video stopped: {e}");
+            }
+        });
+    }
     let handle = SimHandle { faults: faults.clone(), vehicle: vehicle.clone(), commands_received: commands_received.clone() };
 
     tokio::spawn(async move {

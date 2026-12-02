@@ -5,7 +5,7 @@ aircraft links and enforces every safety rule. Pilot, payload, commander and bro
 are clients of the core. QGroundControl remains the tool for setup and calibration.
 
 This repository holds **phases 0–3** of the build plan (the single-operator MVP plus the data
-platform), **phase 4** (multi-operator and server, apart from live video) and the first two
+platform), **phase 4** (multi-operator and server, apart from live video) and the first three
 rounds of **phase 5** (ISR video). It contains:
 - the core service;
 - the pilot station;
@@ -23,8 +23,9 @@ rounds of **phase 5** (ISR video). It contains:
   bridge for logs stations could not send themselves;
 - KLV (MISB ST 0601) decoding, the camera footprint and click-to-geolocate with an accuracy
   estimate;
-- video ingest (MPEG-TS over UDP, H.264 and KLV) and recording, in Rust with no video runtime
-  (not yet shown in the stations);
+- video from the payload (MPEG-TS over UDP, H.264 and KLV), in Rust with no video runtime:
+  recorded into each mission record, with the camera footprint and click-to-geolocate in the
+  core (the picture is not shown in the stations yet);
 - the simulation and link-fault tools.
 
 Verification status, including what is still open:

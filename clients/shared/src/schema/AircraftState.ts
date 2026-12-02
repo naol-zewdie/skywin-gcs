@@ -8,6 +8,7 @@ import type { LandedState } from "./LandedState";
 import type { MissionStatus } from "./MissionStatus";
 import type { RunState } from "./RunState";
 import type { SensorHealth } from "./SensorHealth";
+import type { VideoState } from "./VideoState";
 import type { WhatNext } from "./WhatNext";
 
 export type AircraftState = { system_id: number, name: string, connected: boolean, autopilot: string, vehicle_type: string, heartbeat: Freshness, mode: FlightMode | null, armed: boolean | null, system_status: string | null, landed: LandedState | null, position: Freshness, lat: number | null, lon: number | null, alt_amsl_m: number | null, alt_rel_m: number | null, heading_deg: number | null, vn_ms: number | null, ve_ms: number | null, vd_ms: number | null, attitude: Freshness, roll_deg: number | null, pitch_deg: number | null, yaw_deg: number | null, hud: Freshness, airspeed_ms: number | null, groundspeed_ms: number | null, climb_ms: number | null, throttle_pct: number | null, battery: Freshness, battery_v: number | null, battery_a: number | null, battery_pct: number | null, cell_spread_v: number | null, gps: Freshness, gps_fix: string | null, gps_fix_ok: boolean | null, satellites: number | null, hdop: number | null, health: Freshness, sensors: Array<SensorHealth>, home: Home | null, distance_home_m: number | null, 
@@ -19,6 +20,10 @@ active_link: string | null, authority: AuthorityHolder | null,
  * Camera and gimbal authority (usually the payload station).
  */
 payload_authority: AuthorityHolder | null, gimbal: GimbalState | null, 
+/**
+ * Video from this aircraft's payload, when the station receives it (`video:` config).
+ */
+video: VideoState | null, 
 /**
  * Last few positions (lat, lon) for the track line, oldest first.
  */

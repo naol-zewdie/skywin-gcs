@@ -66,6 +66,19 @@ pub fn rotation(yaw_deg: f64, pitch_deg: f64, roll_deg: f64) -> Mat3 {
     ]
 }
 
+/// Yaw, pitch and roll in degrees of a rotation built as [`rotation`] builds it.
+pub fn euler(m: &Mat3) -> (f64, f64, f64) {
+    let pitch = (-m[2][0]).clamp(-1.0, 1.0).asin();
+    let yaw = m[1][0].atan2(m[0][0]);
+    let roll = m[2][1].atan2(m[2][2]);
+    (yaw.to_degrees(), pitch.to_degrees(), roll.to_degrees())
+}
+
+/// The transpose, which is the inverse of a rotation.
+pub fn transpose(m: &Mat3) -> Mat3 {
+    [0, 1, 2].map(|i| [0, 1, 2].map(|j| m[j][i]))
+}
+
 pub fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
     let mut m = [[0.0; 3]; 3];
     for (i, row) in m.iter_mut().enumerate() {
@@ -351,6 +364,17 @@ mod tests {
         let q = GroundPoint { lat: b.0, lon: b.1, ..p };
         let [n, e] = offset_m(&p, &q);
         (n * n + e * e).sqrt()
+    }
+
+    #[test]
+    fn euler_angles_come_back() {
+        for (y, p, r) in [(30.0, -45.0, 5.0), (-170.0, 10.0, -20.0), (90.0, -89.0, 0.0)] {
+            let (y2, p2, r2) = euler(&rotation(y, p, r));
+            assert!((y - y2).abs() < 1e-9 && (p - p2).abs() < 1e-9 && (r - r2).abs() < 1e-9, "{y} {p} {r} -> {y2} {p2} {r2}");
+        }
+        let m = rotation(10.0, 20.0, 30.0);
+        let i = mul(&m, &transpose(&m));
+        assert!((0..3).all(|a| (0..3).all(|b| (i[a][b] - if a == b { 1.0 } else { 0.0 }).abs() < 1e-12)));
     }
 
     #[test]

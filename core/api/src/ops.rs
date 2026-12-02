@@ -424,6 +424,7 @@ pub async fn confirm(app: &Arc<App>, s: &Session, token: &str, reason: Option<St
             if let Err(e) = run.close(outcome, &who(s)) {
                 return Some(err("close", e));
             }
+            app.finish_video(&run.record_id);
             let closed = app.records.lock().unwrap().close(&run.record_id, outcome, reason.as_deref(), &who(s).label(), now);
             if let Err(e) = closed {
                 return Some(err("records", e));

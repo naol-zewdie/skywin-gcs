@@ -159,6 +159,9 @@ pub enum ClientMsg {
     /// Mark a point of interest on the map (shown on every station).
     AddPoi { req_id: u32, aircraft: u8, lat: f64, lon: f64, name: String },
     RemovePoi { req_id: u32, id: u32 },
+    /// Click-to-geolocate (VI-03): the ground point under a point of the video frame, given
+    /// as fractions of the frame (`u` from the left, `v` from the top, 0..1). Read-only.
+    Geolocate { req_id: u32, aircraft: u8, u: f64, v: f64 },
     /// Confirm a pending tier 2/3 request. Tier 3 requires `reason`.
     Confirm { req_id: u32, token: String, reason: Option<String> },
     Cancel { req_id: u32, token: String },
@@ -202,6 +205,7 @@ impl ClientMsg {
             | Self::Payload { req_id, .. }
             | Self::AddPoi { req_id, .. }
             | Self::RemovePoi { req_id, .. }
+            | Self::Geolocate { req_id, .. }
             | Self::Confirm { req_id, .. }
             | Self::Cancel { req_id, .. }
             | Self::AckAlert { req_id, .. }
@@ -292,6 +296,8 @@ pub enum Reply {
     Records { records: Vec<RecordListItem> },
     Record { record: Box<RecordSummary> },
     Fleet { aircraft: Vec<FleetAircraft>, batteries: Vec<BatteryInfo>, flightlens: Option<String> },
+    /// `source`: where the camera pose came from, "klv" or "telemetry".
+    Geolocated { point: GeoPoint, source: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -353,6 +359,66 @@ pub struct Poi {
     pub by: String,
     #[ts(type = "number")]
     pub t_utc_ms: u64,
+}
+
+/// A point on the ground found from the video, with the radius that holds the true position
+/// with 95% probability.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct GeoPoint {
+    pub lat: f64,
+    pub lon: f64,
+    pub alt_m: f32,
+    pub slant_range_m: f32,
+    pub accuracy_m: f32,
+}
+
+/// Values from the payload's KLV metadata for the video readout. Unknown stays `null`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
+#[ts(export)]
+pub struct KlvReadout {
+    /// The payload's own time stamp.
+    #[ts(type = "number | null")]
+    pub utc_ms: Option<u64>,
+    pub platform: Option<String>,
+    pub mission: Option<String>,
+    pub sensor_alt_m: Option<f32>,
+    pub rel_azimuth_deg: Option<f32>,
+    pub rel_elevation_deg: Option<f32>,
+    pub hfov_deg: Option<f32>,
+    pub vfov_deg: Option<f32>,
+    pub slant_range_m: Option<f32>,
+    pub target_width_m: Option<f32>,
+}
+
+/// The aircraft's video link and what the camera sees (plan section 9).
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
+#[ts(export)]
+pub struct VideoState {
+    /// Age of the newest video packet; stale after 2 s. `age_ms` null: nothing received yet.
+    pub freshness: Freshness,
+    /// "h264", "h265" or another stream type; null until the stream announces it.
+    pub codec: Option<String>,
+    pub kbps: f32,
+    #[ts(type = "number")]
+    pub frames: u64,
+    /// Lost transport packets and undecodable KLV packets.
+    #[ts(type = "number")]
+    pub errors: u64,
+    /// The stream carries KLV metadata.
+    pub klv: bool,
+    pub recording: bool,
+    /// Where the camera pose comes from: "klv" (fresh metadata), "telemetry" (aircraft and
+    /// gimbal, less accurate) or null (no pose: no footprint, no geolocation).
+    pub pose_source: Option<String>,
+    /// Ground under the image corners, top-left, top-right, bottom-right, bottom-left, as
+    /// [lat, lon]; a corner above the horizon is null. Empty without a pose.
+    pub footprint: Vec<Option<[f64; 2]>>,
+    /// Ground under the frame centre.
+    pub center: Option<GeoPoint>,
+    /// Why there is no centre point (near the horizon, no terrain data), when there is a pose.
+    pub center_problem: Option<String>,
+    pub readout: Option<KlvReadout>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
@@ -435,6 +501,8 @@ pub struct AircraftState {
     /// Camera and gimbal authority (usually the payload station).
     pub payload_authority: Option<AuthorityHolder>,
     pub gimbal: Option<GimbalState>,
+    /// Video from this aircraft's payload, when the station receives it (`video:` config).
+    pub video: Option<VideoState>,
     /// Last few positions (lat, lon) for the track line, oldest first.
     pub track: Vec<[f64; 2]>,
     /// Aircraft boot time of the newest position (recorded next to UTC for FlightLens).

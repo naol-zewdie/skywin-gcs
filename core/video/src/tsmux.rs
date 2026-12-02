@@ -124,6 +124,23 @@ impl Muxer {
     }
 }
 
+/// Split an H.264 Annex B stream into access units at each access unit delimiter (NAL type
+/// 9). Encoders write one delimiter per frame when asked (x264: `aud=1`).
+pub fn access_units(b: &[u8]) -> Vec<Vec<u8>> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 4 < b.len() {
+        if b[i..i + 4] == [0, 0, 0, 1] && b[i + 4] & 0x1f == 9 {
+            starts.push(i);
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    starts.push(b.len());
+    starts.windows(2).map(|w| b[w[0]..w[1]].to_vec()).collect()
+}
+
 fn section(table_id: u8, id_ext: u16, body: &[u8]) -> Vec<u8> {
     let len = 5 + body.len() + 4;
     let mut s = vec![0x00, table_id, 0xb0 | (len >> 8) as u8, len as u8, (id_ext >> 8) as u8, id_ext as u8, 0xc1, 0x00, 0x00];

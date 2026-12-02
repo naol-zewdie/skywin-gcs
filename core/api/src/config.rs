@@ -39,6 +39,9 @@ pub struct Config {
     /// flies without it and catches up when it is reachable.
     #[serde(default)]
     pub ops_server: Option<skywin_sync::ops::OpsServerConfig>,
+    /// The payload's video (plan section 9). Optional.
+    #[serde(default)]
+    pub video: Option<crate::video::VideoConfig>,
     #[serde(default)]
     pub alerts: AlertConfig,
     /// Built pilot station to serve at `/` (optional).
@@ -107,6 +110,9 @@ impl Config {
         }
         if let Some(o) = &self.ops_server {
             o.validate()?;
+        }
+        if let Some(v) = &self.video {
+            v.validate()?;
         }
         if let Some(f) = &self.flightlens {
             f.validate()?;

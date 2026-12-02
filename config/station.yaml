@@ -34,6 +34,18 @@ flightlens:
 #   url: https://ops.skywin.local:8720
 #   key_file: config/ops.key
 #   ca_file: config/ops-server.pem
+# The payload's video (phase 5): MPEG-TS over UDP with H.264 and, if the payload sends it, KLV
+# metadata (MISB ST 0601). It is recorded into each mission record of that aircraft. The
+# footprint and click-to-geolocate need a ground model; without `terrain` no ground point is
+# given. Level ground is an explicit choice for flat areas, with how far the real ground may
+# differ (sigma_m). Simulator: px4sim --video 127.0.0.1:5600
+# video:
+#   listen: 0.0.0.0:5600
+#   aircraft: 1
+#   hfov_deg: 48      # camera fields of view, for when KLV does not give them
+#   vfov_deg: 27
+#   terrain:
+#     flat: {elevation_m: 2355, sigma_m: 10}
 static_dir: clients/pilot/dist  # built pilot station served at /
 
 # Command authority is kept this long when the holder's client disconnects (crash, reboot).

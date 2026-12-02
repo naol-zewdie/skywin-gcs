@@ -1961,6 +1961,7 @@ dependencies = [
  "skywin-sync",
  "skywin-tls",
  "skywin-vehicle",
+ "skywin-video",
  "skywin-whatnext",
  "tokio",
  "tokio-rustls",
@@ -2025,6 +2026,7 @@ name = "skywin-px4sim"
 version = "0.1.0"
 dependencies = [
  "skywin-proto",
+ "skywin-video",
  "tokio",
 ]
 

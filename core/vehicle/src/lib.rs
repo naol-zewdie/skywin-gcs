@@ -468,6 +468,8 @@ impl Vehicle {
                 photos: self.photos,
                 freshness: age(self.gimbal_at, now, stale.attitude_ms * 2),
             }),
+            // Filled by the core from its video ingest.
+            video: None,
         }
     }
 }

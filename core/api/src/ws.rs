@@ -272,6 +272,20 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             });
         }
 
+        ClientMsg::Geolocate { aircraft, u, v, .. } => {
+            // Read-only: every signed-in role may ask where a point of the video is.
+            let Some(video) = app.video.as_ref().filter(|vd| vd.cfg.aircraft == aircraft) else {
+                return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
+            };
+            let Some(a) = app.aircraft_state(aircraft) else {
+                return reply(out, id, error("not_connected", "no state for that aircraft"));
+            };
+            match video.geolocate(&a, u, v, skywin_proto::time::utc_ms()) {
+                Ok((point, source)) => reply(out, id, Reply::Geolocated { point, source: source.into() }),
+                Err((code, message)) => reply(out, id, error(code, &message)),
+            }
+        }
+
         ClientMsg::AddPoi { aircraft, lat, lon, name, .. } => {
             let s = current.expect("checked");
             // Bookmarks and points of interest: pilot, payload and commander (section 2).

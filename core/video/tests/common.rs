@@ -39,23 +39,7 @@ pub fn h264_frames(ffmpeg: &Path, dir: &Path) -> Vec<Vec<u8>> {
         .unwrap();
     assert!(st.success());
     let bytes = std::fs::read(&out).unwrap();
-    split_access_units(&bytes)
-}
-
-/// Split an Annex B stream at each access unit delimiter (NAL type 9).
-pub fn split_access_units(b: &[u8]) -> Vec<Vec<u8>> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 4 < b.len() {
-        if b[i..i + 4] == [0, 0, 0, 1] && b[i + 4] & 0x1f == 9 {
-            starts.push(i);
-            i += 4;
-        } else {
-            i += 1;
-        }
-    }
-    starts.push(b.len());
-    starts.windows(2).map(|w| b[w[0]..w[1]].to_vec()).collect()
+    skywin_video::tsmux::access_units(&bytes)
 }
 
 pub fn klv_for(i: u64) -> Klv {

@@ -31,6 +31,7 @@ skywin-records = { path = "core/records" }
 skywin-whatnext = { path = "core/whatnext" }
 skywin-sync = { path = "core/sync" }
 skywin-tls = { path = "core/tls" }
+skywin-video = { path = "core/video" }
 # One rustls for everything (ring provider; see core/tls).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 

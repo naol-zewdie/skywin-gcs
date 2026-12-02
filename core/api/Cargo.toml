@@ -35,6 +35,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 getrandom = "0.2"
 skywin-tls.workspace = true
+skywin-video.workspace = true
 hex = "0.4"
 
 [dev-dependencies]

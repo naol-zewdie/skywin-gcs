@@ -40,6 +40,8 @@ pub struct VideoStatus {
     pub klv_errors: u64,
     pub cc_errors: u64,
     pub latest_klv: Option<Klv>,
+    /// Arrival time of `latest_klv`.
+    pub latest_klv_utc_ms: Option<u64>,
     pub recording: Option<String>,
 }
 
@@ -183,6 +185,7 @@ impl Ingest {
                                     let _ = writeln!(r.index, "{}", json!({"t": "klv", "pts": pts, "utc_ms": now, "klv": k}));
                                 }
                                 st.latest_klv = Some(k.clone());
+                                st.latest_klv_utc_ms = Some(now);
                                 let _ = self.events.send(Event::Klv { pts, klv: Box::new(k) });
                             }
                             Err(_) => {
