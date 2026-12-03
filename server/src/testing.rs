@@ -45,7 +45,9 @@ impl TempPg {
         };
         let dir = std::env::temp_dir().join(format!("skywin-pg-{name}-{}-{}", std::process::id(), skywin_proto::time::utc_us()));
         let out = Command::new(exe(&bin, "initdb"))
-            .args(["-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions", "-D"])
+            // No fsync: a throwaway cluster needs no durability, and syncing a fresh cluster can
+            // take minutes on a busy disk.
+            .args(["-U", "postgres", "--auth=trust", "-E", "UTF8", "--no-instructions", "--no-sync", "-D"])
             .arg(dir.join("data"))
             .output()
             .expect("run initdb");

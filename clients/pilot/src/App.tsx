@@ -8,6 +8,7 @@ import {
   MapView,
   playCritical,
   playWarning,
+  utcClock,
   toneFor,
   type AuthorityAction,
   type FlightCommand,
@@ -34,6 +35,8 @@ import { commandTitle, outcomeOk, outcomeText } from "./commands";
 import { useCore } from "./useCore";
 import { AuthorityPanel } from "./AuthorityPanel";
 import { Payload, PoiList } from "./Payload";
+import { VideoPanel, type Geolocated } from "./Video";
+import { Bookmarks } from "./Bookmarks";
 import { Overview } from "./Commander";
 import { effectiveProfile, PROFILES, savedProfile, saveProfile, type Profile } from "./profile";
 
@@ -118,6 +121,7 @@ export function App() {
   const [chosenProfile, setChosenProfile] = useState<Profile>(savedProfile);
   const [marking, setMarking] = useState(false);
   const [poiDraft, setPoiDraft] = useState<{ at: [number, number]; name: string } | null>(null);
+  const [target, setTarget] = useState<Geolocated | null>(null);
   const [templates, setTemplates] = useState<TemplateInfo[]>([]);
   const [procedures, setProcedures] = useState<ProcedureInfo[]>([]);
   const [draft, setDraft] = useState<PlanDraft>(EMPTY_DRAFT);
@@ -195,6 +199,8 @@ export function App() {
   const finish = useCallback((title: string, r: Reply) => {
     if (r.status === "command_result") setLast({ title, ok: outcomeOk(r.outcome), text: `${outcomeText(r.outcome)}: ${r.detail}`, at: Date.now() });
     else if (r.status === "ok") setLast({ title, ok: true, text: r.detail ?? "done", at: Date.now() });
+    else if (r.status === "bookmarked")
+      setLast({ title, ok: true, text: `Bookmark ${r.bookmark.id} at ${utcClock(r.bookmark.t_utc_ms)}${r.bookmark.note ? `: ${r.bookmark.note}` : ""}`, at: Date.now() });
     else if (r.status === "error") setLast({ title, ok: false, text: r.message, at: Date.now() });
   }, []);
 
@@ -233,6 +239,13 @@ export function App() {
     const r = await client.request({ type: "payload", aircraft: a.system_id, command: c });
     setBusy(false);
     handleReply(PAYLOAD_TITLE[c.kind], r);
+  };
+
+  const bookmark = async (note: string, tag: string | null) => {
+    if (!a) return false;
+    const r = await client.request({ type: "add_bookmark", aircraft: a.system_id, note, tag });
+    finish("Bookmark", r);
+    return r.status === "bookmarked";
   };
 
   const addPoi = async () => {
@@ -327,16 +340,37 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, session]);
 
+  // The viewer layout is read-only, whatever the user's roles.
+  const operator = !!session && session.roles.some((r) => r === "pilot" || r === "payload" || r === "commander");
+  const canAck = profile !== "viewer" && operator;
+  const canMark = profile !== "viewer" && operator;
+  // The payload's video on the camera and watch views, when this aircraft sends any.
+  const showVideo = !!a?.video && (tab === "camera" || tab === "live");
+  const canBookmark = showVideo && canMark;
+  // B bookmarks the video from anywhere on the camera view, except while typing. (Hooks stay
+  // above the sign-in return: React needs the same hooks on every render.)
+  const bookmarkRef = useRef(bookmark);
+  bookmarkRef.current = bookmark;
+  useEffect(() => {
+    if (!canBookmark) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "b" && e.key !== "B") return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      e.preventDefault();
+      void bookmarkRef.current("", null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canBookmark]);
+
   if (!session) {
     return (
       <Login client={client} conn={core.conn} coreStation={core.station} coreVersion={core.coreVersion} profile={chosenProfile} onProfile={setChosenProfile} />
     );
   }
 
-  // The viewer layout is read-only, whatever the user's roles.
-  const operator = session.roles.some((r) => r === "pilot" || r === "payload" || r === "commander");
-  const canAck = profile !== "viewer" && operator;
-  const canMark = profile !== "viewer" && operator;
   const pois = snapshot?.pois ?? [];
   const lastResult = last && (
     <p className={`result rail-result ${last.ok ? "ok" : "fail"}`} role="status">
@@ -393,6 +427,7 @@ export function App() {
               theme={theme}
               route={tab === "plan" && planResult ? planResult.plan.items : (a?.mission?.items ?? null)}
               pois={pois}
+              target={showVideo ? (target?.point ?? null) : null}
               onClick={marking && canMark ? (pt) => setPoiDraft({ at: pt, name: "" }) : null}
               drawing={
                 tab === "plan" && draft.template
@@ -405,6 +440,17 @@ export function App() {
                   : null
               }
             />
+            {showVideo && a && (
+              <VideoPanel
+                a={a}
+                client={client}
+                canMark={canMark}
+                target={target}
+                onTarget={setTarget}
+                onMark={(p) => setPoiDraft({ at: [p.lat, p.lon], name: "" })}
+                onBookmark={canBookmark ? () => void bookmark("", null) : null}
+              />
+            )}
           </div>
           <AlertDrawer alerts={core.alerts} log={core.log} onAck={ack} canAck={canAck} />
         </div>
@@ -478,6 +524,7 @@ export function App() {
                   onCommand={payload}
                   onRemovePoi={(id) => void act("Remove point", { type: "remove_poi", id })}
                 />
+                {a.video && <Bookmarks bookmarks={a.video.bookmarks} recording={a.video.recording} canAdd={canMark} busy={busy} onAdd={bookmark} />}
                 {lastResult}
                 <Telemetry a={a} links={snapshot?.links ?? []} />
               </>

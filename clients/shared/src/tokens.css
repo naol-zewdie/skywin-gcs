@@ -67,6 +67,7 @@
   --focus: #0b7a8f;
 
   --route: #b4228f;
+  --camera: #2f67b1; /* camera footprint and geolocated points */
   --selected: #0b7a8f;
   --ok: #1c7f45;
   --ok-bg: #e5f3ea;
@@ -107,6 +108,7 @@
   --focus: #4fb3c4;
 
   --route: #c45aa8;
+  --camera: #6c9ee0;
   --selected: #4fb3c4;
   --ok: #5fa874;
   --ok-bg: #142219;

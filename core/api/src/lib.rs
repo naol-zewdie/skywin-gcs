@@ -6,7 +6,9 @@
 pub mod config;
 mod ops;
 pub use skywin_tls as tls;
+pub mod export;
 pub mod video;
+pub mod webrtc;
 mod ws;
 
 use anyhow::Context;
@@ -158,9 +160,19 @@ impl App {
     /// Finish the record's flight log and queue it for FlightLens (DP-02).
     /// Stop the record's video recording and note it in the record. Call before closing the
     /// record: a closed record takes no more events.
+    /// The replay export manifest is written then too, so the flight log is flushed first: the
+    /// manifest reads its first frame's time.
     pub fn finish_video(&self, record: &str) {
-        if let Some((file, bytes)) = self.video.as_ref().and_then(|v| v.stop_recording(record)) {
-            let text = format!("video recorded: {file} ({:.1} MB)", bytes as f64 / 1e6);
+        let Some(v) = self.video.as_ref() else { return };
+        if let Some(r) = self.recorder.lock().unwrap().as_mut() {
+            r.flush();
+        }
+        let tlog = self.cfg.data_dir.join("records").join(format!("{record}.tlog"));
+        if let Some(r) = v.stop_recording(record, Some(tlog.as_path()).filter(|p| p.exists())) {
+            let mut text = format!("video recorded: {} ({:.1} MB, {} bookmarks)", r.ts_path.display(), r.bytes as f64 / 1e6, r.bookmarks);
+            if let Some(m) = r.manifest {
+                text.push_str(&format!("; replay export: {}", m.display()));
+            }
             let _ = self.records.lock().unwrap().event(record, skywin_proto::time::utc_ms(), "video", &text);
         }
     }

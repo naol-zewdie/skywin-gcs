@@ -35,6 +35,8 @@ pub struct VideoStatus {
     pub kbps: f64,
     pub frames: u64,
     pub key_frames: u64,
+    /// Presentation time (90 kHz) of the latest frame: where a bookmark points in the video.
+    pub last_pts: Option<u64>,
     pub klv_packets: u64,
     /// KLV packets that failed to decode (checksum, truncation).
     pub klv_errors: u64,
@@ -166,6 +168,9 @@ impl Ingest {
                     let key = codec == VideoCodec::H264 && h264_is_key(&data);
                     st.frames += 1;
                     st.key_frames += key as u64;
+                    if pts.is_some() {
+                        st.last_pts = pts;
+                    }
                     if let (Some(r), Some(pts)) = (rec_guard.as_mut(), pts)
                         && now.saturating_sub(r.last_clock_utc_ms) >= 1000
                     {

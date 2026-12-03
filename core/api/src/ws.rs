@@ -286,6 +286,45 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             }
         }
 
+        ClientMsg::VideoOffer { aircraft, sdp, .. } => {
+            // Read-only like the snapshot: every signed-in role may watch.
+            let Some(video) = app.video.as_ref().filter(|vd| vd.cfg.aircraft == aircraft) else {
+                return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
+            };
+            match video.live.answer(&sdp).await {
+                Ok(sdp) => reply(out, id, Reply::VideoAnswer { sdp }),
+                Err((code, message)) => reply(out, id, error(code, &message)),
+            }
+        }
+
+        ClientMsg::AddBookmark { aircraft, note, tag, .. } => {
+            let s = current.expect("checked");
+            // Bookmarks and points of interest: pilot, payload and commander (section 2).
+            if !s.roles.iter().any(|r| matches!(r, Role::Pilot | Role::Payload | Role::Commander)) {
+                return reply(out, id, error("not_permitted", "observers cannot add bookmarks"));
+            }
+            let Some(video) = app.video.as_ref().filter(|vd| vd.cfg.aircraft == aircraft) else {
+                return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
+            };
+            let Some(a) = app.aircraft_state(aircraft) else {
+                return reply(out, id, error("not_connected", "no state for that aircraft"));
+            };
+            let note = note.trim().chars().take(200).collect::<String>();
+            let tag = tag.map(|t| t.trim().chars().take(24).collect::<String>()).filter(|t| !t.is_empty());
+            let b = video.add_bookmark(&a, format!("{} at {}", s.username, s.station), note, tag, skywin_proto::time::utc_ms());
+            app.audit("bookmark", &actor(&s), Some(aircraft), json!({ "id": b.id, "pts": b.pts, "note": b.note, "tag": b.tag }));
+            {
+                let runs = app.runs.lock().unwrap();
+                if let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) {
+                    let at = b.center.as_ref().map(|c| format!(" at {:.6}, {:.6}", c.lat, c.lon)).unwrap_or_default();
+                    let what = [b.tag.clone(), Some(b.note.clone()).filter(|n| !n.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(": ");
+                    let text = format!("{} bookmarked the video{at}{}", b.by, if what.is_empty() { String::new() } else { format!(" ({what})") });
+                    let _ = app.records.lock().unwrap().event(&run.record_id, b.t_utc_ms, "bookmark", &text);
+                }
+            }
+            reply(out, id, Reply::Bookmarked { bookmark: Box::new(b) });
+        }
+
         ClientMsg::AddPoi { aircraft, lat, lon, name, .. } => {
             let s = current.expect("checked");
             // Bookmarks and points of interest: pilot, payload and commander (section 2).

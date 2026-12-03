@@ -8,6 +8,8 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import type { AircraftState } from "../schema/AircraftState";
 import type { MissionItem } from "../schema/MissionItem";
 import type { Poi } from "../schema/Poi";
+import type { GeoPoint } from "../schema/GeoPoint";
+import type { VideoState } from "../schema/VideoState";
 import { Icon } from "./Icon";
 
 const RINGS_M = [100, 250, 500, 1000];
@@ -55,6 +57,7 @@ function style(): StyleSpecification {
       route: { type: "geojson", data: empty },
       coverage: { type: "geojson", data: empty },
       draft: { type: "geojson", data: empty },
+      camera: { type: "geojson", data: empty },
     },
     layers: [
       { id: "bg", type: "background", paint: { "background-color": css("--map-bg") } },
@@ -69,9 +72,37 @@ function style(): StyleSpecification {
       { id: "draft-fill", type: "fill", source: "draft", filter: ["==", "$type", "Polygon"], paint: { "fill-color": css("--selected"), "fill-opacity": 0.12 } },
       { id: "draft-line", type: "line", source: "draft", filter: ["any", ["==", "$type", "LineString"], ["==", "$type", "Polygon"]], paint: { "line-color": css("--selected"), "line-width": 2 } },
       { id: "draft-points", type: "circle", source: "draft", filter: ["==", "$type", "Point"], paint: { "circle-radius": 5, "circle-color": css("--selected"), "circle-stroke-color": css("--surface"), "circle-stroke-width": 2 } },
+      // Camera footprint (what the payload sees), frame centre with its 95% accuracy circle,
+      // and the last geolocated point.
+      { id: "camera-fill", type: "fill", source: "camera", filter: ["==", "kind", "footprint"], paint: { "fill-color": css("--camera"), "fill-opacity": 0.1 } },
+      { id: "camera-line", type: "line", source: "camera", filter: ["in", "kind", "footprint", "accuracy"], paint: { "line-color": css("--camera"), "line-width": 1.5, "line-opacity": 0.85 } },
+      { id: "camera-points", type: "circle", source: "camera", filter: ["in", "kind", "center", "target", "bookmark"], paint: { "circle-radius": ["match", ["get", "kind"], "target", 6, "bookmark", 4, 3.5], "circle-color": ["match", ["get", "kind"], "center", css("--surface"), css("--camera")], "circle-stroke-color": ["match", ["get", "kind"], "center", css("--camera"), css("--surface")], "circle-stroke-width": 2 } },
       { id: "track", type: "line", source: "track", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": css("--route"), "line-width": 2.5, "line-opacity": 0.9 } },
     ],
   };
+}
+
+/** Footprint (when all four corners reach the ground), centre, accuracy circles, target,
+ *  and the frame centres of bookmarks. */
+function cameraFeatures(v: VideoState | null, target: GeoPoint | null): Feature[] {
+  const out: Feature[] = [];
+  for (const b of v?.bookmarks ?? []) {
+    if (b.center) out.push({ type: "Feature", properties: { kind: "bookmark" }, geometry: { type: "Point", coordinates: [b.center.lon, b.center.lat] } });
+  }
+  const corners = v?.footprint ?? [];
+  if (corners.length === 4 && corners.every((c) => c)) {
+    const ring = corners.map((c) => [c![1], c![0]]);
+    out.push({ type: "Feature", properties: { kind: "footprint" }, geometry: { type: "Polygon", coordinates: [[...ring, ring[0]]] } });
+  }
+  for (const [p, kind] of [
+    [v?.center ?? null, "center"],
+    [target, "target"],
+  ] as const) {
+    if (!p) continue;
+    out.push({ type: "Feature", properties: { kind }, geometry: { type: "Point", coordinates: [p.lon, p.lat] } });
+    out.push({ type: "Feature", properties: { kind: "accuracy" }, geometry: { type: "LineString", coordinates: circle(p.lat, p.lon, p.accuracy_m) } });
+  }
+  return out;
 }
 
 function aircraftEl(): HTMLDivElement {
@@ -155,6 +186,7 @@ export function MapView({
   route,
   drawing,
   pois,
+  target,
   onClick,
 }: {
   a: AircraftState | null;
@@ -162,6 +194,8 @@ export function MapView({
   route?: MissionItem[] | null;
   drawing?: Drawing | null;
   pois?: Poi[];
+  /** The last point geolocated from the video. */
+  target?: GeoPoint | null;
   /** Map clicks when not drawing (e.g. marking a point of interest). */
   onClick?: ((p: [number, number]) => void) | null;
 }) {
@@ -222,6 +256,10 @@ export function MapView({
       m.setPaintProperty("draft-line", "line-color", css("--selected"));
       m.setPaintProperty("draft-points", "circle-color", css("--selected"));
       m.setPaintProperty("draft-points", "circle-stroke-color", css("--surface"));
+      m.setPaintProperty("camera-fill", "fill-color", css("--camera"));
+      m.setPaintProperty("camera-line", "line-color", css("--camera"));
+      m.setPaintProperty("camera-points", "circle-color", ["match", ["get", "kind"], "center", css("--surface"), css("--camera")]);
+      m.setPaintProperty("camera-points", "circle-stroke-color", ["match", ["get", "kind"], "center", css("--camera"), css("--surface")]);
       m.setLayoutProperty("osm", "visibility", online ? "visible" : "none");
     });
   }, [theme, online, ready]);
@@ -271,6 +309,12 @@ export function MapView({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, ready, a?.home?.lat, a?.home?.lon, coverageKey, swath]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !ready) return;
+    (m.getSource("camera") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: cameraFeatures(a?.video ?? null, target ?? null) });
+  }, [a?.video, target, ready]);
 
   // Points of interest from every station.
   const poiKey = (pois ?? []).map((p) => p.id).join(",");

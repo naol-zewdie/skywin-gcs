@@ -5,8 +5,8 @@ aircraft links and enforces every safety rule. Pilot, payload, commander and bro
 are clients of the core. QGroundControl remains the tool for setup and calibration.
 
 This repository holds **phases 0–3** of the build plan (the single-operator MVP plus the data
-platform), **phase 4** (multi-operator and server, apart from live video) and the first three
-rounds of **phase 5** (ISR video). It contains:
+platform), **phase 4** (multi-operator and server) and the first five rounds of **phase 5**
+(ISR video). It contains:
 - the core service;
 - the pilot station;
 - mission templates with upload and read-back;
@@ -24,8 +24,9 @@ rounds of **phase 5** (ISR video). It contains:
 - KLV (MISB ST 0601) decoding, the camera footprint and click-to-geolocate with an accuracy
   estimate;
 - video from the payload (MPEG-TS over UDP, H.264 and KLV), in Rust with no video runtime:
-  recorded into each mission record, with the camera footprint and click-to-geolocate in the
-  core (the picture is not shown in the stations yet);
+  recorded into each mission record, shown live on the payload and watch stations over WebRTC,
+  with the camera footprint on the map, click-on-the-picture geolocation, bookmarks, and a
+  replay export package tying the video to the flight log for FlightLens;
 - the simulation and link-fault tools.
 
 Verification status, including what is still open:
@@ -83,6 +84,19 @@ Then try a full mission:
 5. After landing, finish post-flight and close the record. Open it under **Records**.
 
 Use a second browser window as `commander` to try a take-over (tier 3).
+
+To try the payload's video, start the demo with `-Video` (ffmpeg makes a test-pattern clip the
+first time; set `SKYWIN_FFMPEG_DIR` if it is not on PATH):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1 -Video
+```
+
+Choose the Payload layout. The video is docked over the map. Fly the aircraft up and point the
+camera down: the map shows the camera footprint and frame centre. Click the picture to find that
+point on the ground, with its accuracy, and press Mark to keep it as a point of interest. Start
+the checklist to record; press **B** to bookmark a moment. Closing the record writes the export
+package next to the video in `data/records/`.
 
 ## Stations on other machines (TLS)
 

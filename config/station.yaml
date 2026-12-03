@@ -44,8 +44,8 @@ flightlens:
 #   aircraft: 1
 #   hfov_deg: 48      # camera fields of view, for when KLV does not give them
 #   vfov_deg: 27
-#   terrain:
-#     flat: {elevation_m: 2355, sigma_m: 10}
+#   terrain: {kind: flat, elevation_m: 2355, sigma_m: 10}
+#   webrtc_ips: []    # addresses browsers reach the live view on; empty: found automatically
 static_dir: clients/pilot/dist  # built pilot station served at /
 
 # Command authority is kept this long when the holder's client disconnects (crash, reboot).

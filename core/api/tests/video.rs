@@ -40,6 +40,7 @@ async fn video_footprint_geolocation_and_recording() {
         vfov_deg: 27.0,
         record: true,
         terrain: Some(TerrainConfig::Flat { elevation_m: HOME_ALT, sigma_m: 2.0 }),
+        webrtc_ips: vec![],
     });
     let data_dir = cfg.data_dir.clone();
     let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
@@ -139,4 +140,217 @@ async fn video_footprint_geolocation_and_recording() {
     assert_eq!(outcome(&r), "accepted");
     lead.wait_for("no centre at the horizon", 10, |c| video(c)["center"].is_null() && video(c)["center_problem"].is_string()).await;
     assert_eq!(lead.request(json!({"type": "geolocate", "aircraft": 1, "u": 0.5, "v": 0.5})).await["code"], "near_horizon");
+}
+
+/// A WebRTC client standing in for the browser: offers one receive-only video track over
+/// the station WebSocket, connects to the core's host candidate and collects H.264 frames.
+mod viewer {
+    use std::time::{Duration, Instant};
+    use str0m::change::SdpAnswer;
+    use str0m::media::{Direction, MediaKind};
+    use str0m::net::{Protocol, Receive};
+    use str0m::{Candidate, Event, Input, Output, Rtc};
+
+    pub struct Viewer {
+        pub rtc: Rtc,
+        sock: tokio::net::UdpSocket,
+        pub frames: Vec<Vec<u8>>,
+        pub connected: bool,
+    }
+
+    impl Viewer {
+        pub async fn offer() -> (Self, String, str0m::change::SdpPendingOffer) {
+            str0m::crypto::from_feature_flags().install_process_default();
+            let mut rtc = Rtc::builder().clear_codecs().enable_h264(true).build(Instant::now());
+            let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            rtc.add_local_candidate(Candidate::host(sock.local_addr().unwrap(), "udp").unwrap());
+            let mut api = rtc.sdp_api();
+            api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+            let (offer, pending) = api.apply().unwrap();
+            (Self { rtc, sock, frames: vec![], connected: false }, offer.to_sdp_string(), pending)
+        }
+
+        pub fn accept(&mut self, pending: str0m::change::SdpPendingOffer, answer: &str) {
+            self.rtc.sdp_api().accept_answer(pending, SdpAnswer::from_sdp_string(answer).unwrap()).unwrap();
+        }
+
+        /// Run until `n` frames are in or the time is up.
+        pub async fn collect(&mut self, n: usize, within: Duration) {
+            let end = Instant::now() + within;
+            let mut buf = vec![0u8; 2000];
+            while self.frames.len() < n && Instant::now() < end {
+                let timeout = loop {
+                    match self.rtc.poll_output().unwrap() {
+                        Output::Timeout(t) => break t,
+                        Output::Transmit(t) => {
+                            let _ = self.sock.send_to(&t.contents, t.destination).await;
+                        }
+                        Output::Event(Event::Connected) => self.connected = true,
+                        Output::Event(Event::MediaData(d)) => self.frames.push(d.data.to_vec()),
+                        Output::Event(_) => {}
+                    }
+                };
+                let wait = timeout.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
+                match tokio::time::timeout(wait, self.sock.recv_from(&mut buf)).await {
+                    Ok(Ok((len, from))) => {
+                        let input = Input::Receive(
+                            Instant::now(),
+                            Receive { proto: Protocol::Udp, source: from, destination: self.sock.local_addr().unwrap(), contents: buf[..len].try_into().unwrap() },
+                        );
+                        self.rtc.handle_input(input).unwrap();
+                    }
+                    _ => self.rtc.handle_input(Input::Timeout(Instant::now())).unwrap(),
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_view_over_webrtc() {
+    let (link, vport) = (free_udp_port(), free_udp_port());
+    let mut cfg = config("live", vec![("radio", LinkRole::Primary, link)]);
+    cfg.video = Some(VideoConfig {
+        listen: format!("127.0.0.1:{vport}"),
+        aircraft: 1,
+        hfov_deg: 48.0,
+        vfov_deg: 27.0,
+        record: false,
+        terrain: None,
+        webrtc_ips: vec!["127.0.0.1".parse().unwrap()],
+    });
+    let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
+    let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
+        links: vec![format!("127.0.0.1:{link}")],
+        video: Some(skywin_px4sim::video::SimVideo { target: format!("127.0.0.1:{vport}"), ..Default::default() }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    // An observer may watch: the live view is read-only.
+    let mut obs = Client::login(core.addr, "obs", "ops").await;
+    obs.wait_for("video", 5, |c| video(c)["frames"].as_u64().unwrap_or(0) > 5).await;
+
+    assert_eq!(obs.request(json!({"type": "video_offer", "aircraft": 2, "sdp": "v=0"})).await["code"], "no_video");
+    assert_eq!(obs.request(json!({"type": "video_offer", "aircraft": 1, "sdp": "not sdp"})).await["code"], "bad_request");
+
+    let (mut viewer, offer, pending) = viewer::Viewer::offer().await;
+    let r = obs.request(json!({"type": "video_offer", "aircraft": 1, "sdp": offer})).await;
+    assert_eq!(r["status"], "video_answer", "{r}");
+    viewer.accept(pending, r["sdp"].as_str().unwrap());
+    viewer.collect(30, std::time::Duration::from_secs(15)).await;
+    assert!(viewer.connected, "ICE and DTLS completed");
+    assert!(viewer.frames.len() >= 30, "received {} frames", viewer.frames.len());
+
+    // The first frame is a key frame with its parameter sets, and no frame carries an access
+    // unit delimiter.
+    let types = |f: &Vec<u8>| skywin_core::webrtc::split_nals(f).iter().map(|n| n[0] & 0x1f).collect::<Vec<u8>>();
+    let first = types(&viewer.frames[0]);
+    assert!(first.contains(&7) && first.contains(&8) && first.contains(&5), "first frame NAL types {first:?}");
+    assert!(viewer.frames.iter().all(|f| !types(f).contains(&9)));
+    obs.wait_for("one viewer", 3, |c| video(c)["viewers"] == 1).await;
+
+    // The viewer leaves: the core notices and the count drops.
+    viewer.rtc.disconnect();
+    drop(viewer);
+    obs.wait_for("no viewers", 40, |c| video(c)["viewers"] == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bookmarks_and_replay_export() {
+    let (link, vport) = (free_udp_port(), free_udp_port());
+    let mut cfg = config("export", vec![("radio", LinkRole::Primary, link)]);
+    cfg.video = Some(VideoConfig {
+        listen: format!("127.0.0.1:{vport}"),
+        aircraft: 1,
+        hfov_deg: 48.0,
+        vfov_deg: 27.0,
+        record: true,
+        terrain: Some(TerrainConfig::Flat { elevation_m: HOME_ALT, sigma_m: 2.0 }),
+        webrtc_ips: vec![],
+    });
+    let data_dir = cfg.data_dir.clone();
+    let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
+    let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
+        links: vec![format!("127.0.0.1:{link}")],
+        video: Some(skywin_px4sim::video::SimVideo { target: format!("127.0.0.1:{vport}"), ..Default::default() }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let mut lead = Client::login(core.addr, "lead", "lead-1").await;
+    lead.wait_connected().await;
+    lead.wait_for("video", 5, |c| video(c)["frames"].as_u64().unwrap_or(0) > 10).await;
+
+    // Up to 30 m with the camera 60 degrees down, then start the procedure: recording starts.
+    assert_eq!(lead.authority("claim").await["status"], "ok");
+    assert_eq!(lead.request(json!({"type": "authority", "aircraft": 1, "action": {"kind": "claim_payload"}})).await["status"], "ok");
+    assert_eq!(outcome(&lead.confirmed(json!({"kind": "arm"}), None).await), "accepted");
+    lead.wait_for("armed", 5, |c| c.aircraft()["armed"] == true).await;
+    assert_eq!(outcome(&lead.confirmed(json!({"kind": "takeoff", "altitude_m": 30}), None).await), "accepted");
+    lead.wait_for("at 30 m", 30, |c| c.aircraft()["alt_rel_m"].as_f64().unwrap_or(0.0) > 29.0).await;
+    let r = lead.request(json!({"type": "payload", "aircraft": 1, "command": {"kind": "point", "pitch_deg": -60, "yaw_deg": 0}})).await;
+    assert_eq!(outcome(&r), "accepted", "{r}");
+    lead.wait_for("gimbal at -60", 10, |c| (c.aircraft()["gimbal"]["pitch_deg"].as_f64().unwrap_or(0.0) + 60.0).abs() < 0.5).await;
+    let r = lead.request(json!({"type": "start_procedure", "aircraft": 1, "procedure": "standard", "mission_id": null})).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    lead.wait_for("recording", 3, |c| video(c)["recording"] == true).await;
+    let record = lead.aircraft()["run"]["record_id"].as_str().unwrap().to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+
+    // A bookmark carries the frame, the footprint and the frame centre.
+    let r = lead.request(json!({"type": "add_bookmark", "aircraft": 1, "note": "  white van  ", "tag": "vehicle"})).await;
+    assert_eq!(r["status"], "bookmarked", "{r}");
+    let b = r["bookmark"].clone();
+    assert_eq!((b["id"].as_u64(), b["note"].as_str(), b["tag"].as_str(), b["pose_source"].as_str()), (Some(1), Some("white van"), Some("vehicle"), Some("klv")));
+    assert!(b["pts"].is_u64() && b["center"]["lat"].is_f64() && b["footprint"].as_array().unwrap().iter().all(|c| c.is_array()), "{b}");
+    let r = lead.request(json!({"type": "add_bookmark", "aircraft": 1, "note": "", "tag": null})).await;
+    assert_eq!(r["bookmark"]["id"], 2);
+    lead.wait_for("bookmarks in the snapshot", 3, |c| video(c)["bookmarks"].as_array().is_some_and(|l| l.len() == 2)).await;
+    let mut obs = Client::login(core.addr, "obs", "ops").await;
+    assert_eq!(obs.request(json!({"type": "add_bookmark", "aircraft": 1, "note": "x", "tag": null})).await["code"], "not_permitted");
+    assert_eq!(lead.request(json!({"type": "add_bookmark", "aircraft": 2, "note": "x", "tag": null})).await["code"], "no_video");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+
+    let r = confirm(&mut lead, json!({"type": "close_record", "aircraft": 1, "outcome": "aborted", "reason": "export test"})).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    lead.wait_for("recording stopped", 3, |c| video(c)["recording"] == false).await;
+
+    // The export manifest ties the video to the flight log.
+    let dir = data_dir.join("records");
+    let m: Value = serde_json::from_slice(&std::fs::read(dir.join(format!("{record}-video.export.json"))).unwrap()).unwrap();
+    assert_eq!((m["format"].as_str(), m["version"].as_u64(), m["record"].as_str()), (Some("skywin-video-export"), Some(1), Some(record.as_str())));
+    // The parameter sets a player needs if the file starts between them: SPS then PPS.
+    let sets = hex::decode(m["video"]["h264_parameter_sets"].as_str().unwrap()).unwrap();
+    let types: Vec<u8> = skywin_core::webrtc::split_nals(&sets).iter().map(|n| n[0] & 0x1f).collect();
+    assert_eq!(types, vec![7, 8]);
+    for f in [&m["video"]["file"], &m["video"]["index"], &m["flight_log"]["file"]] {
+        assert!(dir.join(f.as_str().unwrap()).is_file(), "{f} is in the package");
+    }
+    let points = m["clock"]["points"].as_array().unwrap();
+    assert!(points.len() >= 3, "a clock point a second: {points:?}");
+    let log_start = m["flight_log"]["start_utc_ms"].as_u64().unwrap();
+    let video_start = m["clock"]["start_utc_ms"].as_u64().unwrap();
+    assert_eq!(m["video_offset_ms"].as_i64().unwrap(), video_start as i64 - log_start as i64);
+    // Both start with the record: the video's first clock point and the flight log's first frame
+    // are close together, either way round.
+    assert!((-1500..1500).contains(&m["video_offset_ms"].as_i64().unwrap()), "offset {}", m["video_offset_ms"]);
+    // The first frame of the flight log really is at start_utc_ms.
+    assert_eq!(skywin_core::export::tlog_start_utc_ms(&dir.join(format!("{record}.tlog"))).unwrap(), Some(log_start));
+
+    // A bookmark's frame, put through the clock rule, lands at the bookmark's time.
+    let mb = &m["bookmarks"][0];
+    assert_eq!(mb["note"], "white van");
+    let pts = mb["pts"].as_u64().unwrap();
+    let p = points.iter().rev().find(|p| p["pts"].as_u64().unwrap() <= pts).unwrap_or(&points[0]);
+    let utc = p["utc_ms"].as_i64().unwrap() + (pts as i64 - p["pts"].as_i64().unwrap()) / 90;
+    assert!((utc - mb["t_utc_ms"].as_i64().unwrap()).abs() < 300, "frame time {utc} vs bookmark {}", mb["t_utc_ms"]);
+
+    // The index has the bookmark lines; the record notes them and the export.
+    let index = std::fs::read_to_string(dir.join(format!("{record}-video.index.jsonl"))).unwrap();
+    assert_eq!(index.lines().filter(|l| l.contains("\"t\":\"bookmark\"")).count(), 2);
+    let rec = lead.request(json!({"type": "get_record", "record_id": record})).await["record"].clone();
+    let events = rec["commands"].to_string();
+    assert!(events.contains("bookmarked the video at") && events.contains("(vehicle: white van)"), "{events}");
+    assert!(events.contains("2 bookmarks") && events.contains("export.json"), "{events}");
 }

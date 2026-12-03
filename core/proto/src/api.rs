@@ -162,6 +162,12 @@ pub enum ClientMsg {
     /// Click-to-geolocate (VI-03): the ground point under a point of the video frame, given
     /// as fractions of the frame (`u` from the left, `v` from the top, 0..1). Read-only.
     Geolocate { req_id: u32, aircraft: u8, u: f64, v: f64 },
+    /// Live view (VI-01): a WebRTC SDP offer with one receive-only video track, complete
+    /// (no trickled candidates). Answered with `video_answer`. Read-only.
+    VideoOffer { req_id: u32, aircraft: u8, sdp: String },
+    /// Bookmark the video now (VI-04): time, frame, footprint and frame centre, with an
+    /// optional note and tag. Pilot, payload and commander.
+    AddBookmark { req_id: u32, aircraft: u8, note: String, tag: Option<String> },
     /// Confirm a pending tier 2/3 request. Tier 3 requires `reason`.
     Confirm { req_id: u32, token: String, reason: Option<String> },
     Cancel { req_id: u32, token: String },
@@ -206,6 +212,8 @@ impl ClientMsg {
             | Self::AddPoi { req_id, .. }
             | Self::RemovePoi { req_id, .. }
             | Self::Geolocate { req_id, .. }
+            | Self::VideoOffer { req_id, .. }
+            | Self::AddBookmark { req_id, .. }
             | Self::Confirm { req_id, .. }
             | Self::Cancel { req_id, .. }
             | Self::AckAlert { req_id, .. }
@@ -298,6 +306,9 @@ pub enum Reply {
     Fleet { aircraft: Vec<FleetAircraft>, batteries: Vec<BatteryInfo>, flightlens: Option<String> },
     /// `source`: where the camera pose came from, "klv" or "telemetry".
     Geolocated { point: GeoPoint, source: String },
+    /// The core's SDP answer to `video_offer`.
+    VideoAnswer { sdp: String },
+    Bookmarked { bookmark: Box<Bookmark> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -373,6 +384,30 @@ pub struct GeoPoint {
     pub accuracy_m: f32,
 }
 
+/// A moment in the video worth coming back to (VI-04).
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct Bookmark {
+    pub id: u32,
+    pub aircraft: u8,
+    #[ts(type = "number")]
+    pub t_utc_ms: u64,
+    /// Presentation time (90 kHz) of the frame on screen when it was made; null without video.
+    #[ts(type = "number | null")]
+    pub pts: Option<u64>,
+    /// "user at station".
+    pub by: String,
+    pub note: String,
+    pub tag: Option<String>,
+    /// Frame centre on the ground, when there was one.
+    pub center: Option<GeoPoint>,
+    /// Footprint corners (top left, top right, bottom right, bottom left); null where a
+    /// corner does not reach the ground.
+    pub footprint: Vec<Option<[f64; 2]>>,
+    /// "klv", "telemetry" or null.
+    pub pose_source: Option<String>,
+}
+
 /// Values from the payload's KLV metadata for the video readout. Unknown stays `null`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
 #[ts(export)]
@@ -408,6 +443,10 @@ pub struct VideoState {
     /// The stream carries KLV metadata.
     pub klv: bool,
     pub recording: bool,
+    /// Browsers receiving the live view.
+    pub viewers: u32,
+    /// Bookmarks of the current recording (or since the core started, when not recording).
+    pub bookmarks: Vec<Bookmark>,
     /// Where the camera pose comes from: "klv" (fresh metadata), "telemetry" (aircraft and
     /// gimbal, less accurate) or null (no pose: no footprint, no geolocation).
     pub pose_source: Option<String>,

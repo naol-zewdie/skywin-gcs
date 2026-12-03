@@ -3,13 +3,14 @@
 //! snapshot, click-to-geolocate, and recording tied to the mission record.
 
 use serde::Deserialize;
-use skywin_proto::api::{AircraftState, Freshness, GeoPoint, KlvReadout, VideoState};
+use serde_json::json;
+use skywin_proto::api::{AircraftState, Bookmark, Freshness, GeoPoint, KlvReadout, VideoState};
 use skywin_video::geo::{Flat, GeoError, GroundPoint, Terrain};
 use skywin_video::ingest::Ingest;
 use skywin_video::klv::Klv;
 use skywin_video::pose::{Optics, Pose, PoseSource};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// `video:` in the station config.
 #[derive(Debug, Clone, Deserialize)]
@@ -29,10 +30,15 @@ pub struct VideoConfig {
     /// Skywin never assumes the ground's height.
     #[serde(default)]
     pub terrain: Option<TerrainConfig>,
+    /// Addresses offered to browsers for the live view. Empty: loopback plus the address of
+    /// the interface with the default route. Set it when the station has several networks.
+    #[serde(default)]
+    pub webrtc_ips: Vec<std::net::IpAddr>,
 }
 
+/// `terrain: {kind: flat, elevation_m: 2355, sigma_m: 10}`.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TerrainConfig {
     /// Level ground at one height (metres above mean sea level), chosen by the operator for
     /// flat operating areas. `sigma_m`: how far the real ground may differ (one standard
@@ -55,6 +61,9 @@ const VIDEO_STALE_MS: u64 = 2_000;
 pub struct Video {
     pub cfg: VideoConfig,
     pub ingest: Arc<Ingest>,
+    pub live: crate::webrtc::LiveView,
+    /// Bookmarks of the current recording; cleared when a recording starts.
+    bookmarks: Mutex<Vec<Bookmark>>,
     terrain: Option<Box<dyn Terrain + Send + Sync>>,
 }
 
@@ -85,7 +94,8 @@ impl Video {
             None => None,
         };
         tracing::info!(listen = %addr, aircraft = cfg.aircraft, terrain = cfg.terrain.is_some(), "video ingest on");
-        Ok(Self { cfg, ingest, terrain })
+        let live = crate::webrtc::LiveView::new(ingest.clone(), &cfg.webrtc_ips);
+        Ok(Self { cfg, ingest, live, bookmarks: Mutex::new(Vec::new()), terrain })
     }
 
     fn optics(&self) -> Optics {
@@ -117,6 +127,8 @@ impl Video {
             errors: st.cc_errors + st.klv_errors,
             klv: st.klv_stream,
             recording: st.recording.is_some(),
+            viewers: self.live.viewers() as u32,
+            bookmarks: self.bookmarks.lock().unwrap().clone(),
             readout: st.latest_klv.as_ref().filter(|_| st.latest_klv_utc_ms.is_some_and(|t| now_utc_ms.saturating_sub(t) <= KLV_FRESH_MS)).map(readout),
             ..Default::default()
         };
@@ -163,7 +175,10 @@ impl Video {
         }
         let base = records_dir.join(format!("{record}-video"));
         match self.ingest.start_recording(&base) {
-            Ok(()) => Some(base.with_extension("ts").display().to_string()),
+            Ok(()) => {
+                self.bookmarks.lock().unwrap().clear();
+                Some(base.with_extension("ts").display().to_string())
+            }
             Err(e) => {
                 tracing::warn!(error = %e, record, "video recording not started");
                 None
@@ -171,15 +186,62 @@ impl Video {
         }
     }
 
-    /// Stop the recording if it belongs to this record. Returns (file, bytes).
-    pub fn stop_recording(&self, record: &str) -> Option<(String, u64)> {
+    /// Bookmark the video now: time, frame, and what the camera sees. Written to the
+    /// recording's index when recording.
+    pub fn add_bookmark(&self, a: &AircraftState, by: String, note: String, tag: Option<String>, now_utc_ms: u64) -> Bookmark {
+        let st = self.state(a, now_utc_ms);
+        let pts = self.ingest.status.lock().unwrap().last_pts.filter(|_| !st.freshness.stale);
+        let mut list = self.bookmarks.lock().unwrap();
+        let b = Bookmark {
+            id: list.iter().map(|b| b.id).max().unwrap_or(0) + 1,
+            aircraft: self.cfg.aircraft,
+            t_utc_ms: now_utc_ms,
+            pts,
+            by,
+            note,
+            tag,
+            center: st.center,
+            footprint: st.footprint,
+            pose_source: st.pose_source,
+        };
+        let mut line = serde_json::to_value(&b).expect("serialisable");
+        line["t"] = json!("bookmark");
+        line["utc_ms"] = json!(now_utc_ms);
+        self.ingest.index_line(&line);
+        list.push(b.clone());
+        b
+    }
+
+    /// Stop the recording if it belongs to this record, and write the replay export manifest
+    /// next to it (VI-04). `flight_log`: the record's flight log, for the time offset.
+    pub fn stop_recording(&self, record: &str, flight_log: Option<&Path>) -> Option<StoppedRecording> {
         let ours = self.ingest.status.lock().unwrap().recording.as_deref().is_some_and(|p| p.contains(&format!("{record}-video")));
         if !ours {
             return None;
         }
-        self.ingest.stop_recording().map(|r| (r.ts_path.display().to_string(), r.bytes))
+        let r = self.ingest.stop_recording()?;
+        let bookmarks = self.bookmarks.lock().unwrap().clone();
+        let manifest = r.ts_path.with_extension("export.json");
+        let sets = self.live.parameter_sets();
+        let m = crate::export::manifest(record, self.cfg.aircraft, &r.ts_path, &r.index_path, flight_log, &bookmarks, self.optics(), sets.as_deref());
+        let manifest = match m.and_then(|m| Ok(std::fs::write(&manifest, serde_json::to_vec_pretty(&m)?)?)) {
+            Ok(()) => Some(manifest),
+            Err(e) => {
+                tracing::warn!(error = %e, record, "video export manifest not written");
+                None
+            }
+        };
+        Some(StoppedRecording { ts_path: r.ts_path, bytes: r.bytes, bookmarks: bookmarks.len(), manifest })
     }
 }
+
+pub struct StoppedRecording {
+    pub ts_path: PathBuf,
+    pub bytes: u64,
+    pub bookmarks: usize,
+    pub manifest: Option<PathBuf>,
+}
+
 
 fn source(s: PoseSource) -> &'static str {
     match s {
@@ -205,5 +267,27 @@ fn readout(k: &Klv) -> KlvReadout {
         vfov_deg: f(k.vfov_deg),
         slant_range_m: f(k.slant_range_m),
         target_width_m: f(k.target_width_m),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documented_config_parses() {
+        let c: VideoConfig = serde_yaml::from_str(
+            "listen: 0.0.0.0:5600
+aircraft: 1
+hfov_deg: 48
+vfov_deg: 27
+terrain: {kind: flat, elevation_m: 2355, sigma_m: 10}
+webrtc_ips: [192.168.1.20]
+",
+        )
+        .unwrap();
+        c.validate().unwrap();
+        assert!(matches!(c.terrain, Some(TerrainConfig::Flat { elevation_m, .. }) if elevation_m == 2355.0));
+        assert!(c.record && c.webrtc_ips.len() == 1);
     }
 }
