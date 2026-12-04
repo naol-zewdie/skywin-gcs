@@ -574,6 +574,7 @@ a.verdict { text-decoration: underline; text-underline-offset: 3px; }
 .video-status.ok .video-dot { background: var(--ok); }
 .video-status.bad { color: var(--warn); }
 .video-status.bad .video-dot { background: var(--warn); }
+.video-status.slow .video-dot { background: var(--warn); }
 .video-meta { color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .video-station { flex-shrink: 0; white-space: nowrap; color: var(--text); font-weight: 600; }
 .video-station.low { color: var(--warn); }

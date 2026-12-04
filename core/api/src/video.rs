@@ -146,6 +146,7 @@ impl Video {
             klv: st.klv_stream,
             recording: st.recording.is_some(),
             viewers: self.live.viewers() as u32,
+            viewers_slow: self.live.slow_viewers() as u32,
             bookmarks: self.bookmarks.lock().unwrap().clone(),
             readout: st.latest_klv.as_ref().filter(|_| st.latest_klv_utc_ms.is_some_and(|t| now_utc_ms.saturating_sub(t) <= KLV_FRESH_MS)).map(readout),
             ..Default::default()

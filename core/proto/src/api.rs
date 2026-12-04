@@ -445,6 +445,8 @@ pub struct VideoState {
     pub recording: bool,
     /// Browsers receiving the live view.
     pub viewers: u32,
+    /// Of those, viewers getting key frames only because their link loses packets (VI-05).
+    pub viewers_slow: u32,
     /// Bookmarks of the current recording (or since the core started, when not recording).
     pub bookmarks: Vec<Bookmark>,
     /// Where the camera pose comes from: "klv" (fresh metadata), "telemetry" (aircraft and

@@ -156,6 +156,9 @@ mod viewer {
         sock: tokio::net::UdpSocket,
         pub frames: Vec<Vec<u8>>,
         pub connected: bool,
+        /// Drop every third packet that arrives, as a lossy link would.
+        pub lossy: bool,
+        received: u64,
     }
 
     impl Viewer {
@@ -167,7 +170,7 @@ mod viewer {
             let mut api = rtc.sdp_api();
             api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
             let (offer, pending) = api.apply().unwrap();
-            (Self { rtc, sock, frames: vec![], connected: false }, offer.to_sdp_string(), pending)
+            (Self { rtc, sock, frames: vec![], connected: false, lossy: false, received: 0 }, offer.to_sdp_string(), pending)
         }
 
         pub fn accept(&mut self, pending: str0m::change::SdpPendingOffer, answer: &str) {
@@ -193,6 +196,10 @@ mod viewer {
                 let wait = timeout.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
                 match tokio::time::timeout(wait, self.sock.recv_from(&mut buf)).await {
                     Ok(Ok((len, from))) => {
+                        self.received += 1;
+                        if self.lossy && self.received.is_multiple_of(3) {
+                            continue;
+                        }
                         let input = Input::Receive(
                             Instant::now(),
                             Receive { proto: Protocol::Udp, source: from, destination: self.sock.local_addr().unwrap(), contents: buf[..len].try_into().unwrap() },
@@ -422,4 +429,74 @@ async fn elevation_tiles_place_the_frame_centre() {
     let r = lead.request(json!({"type": "geolocate", "aircraft": 1, "u": 0.5, "v": 0.5})).await;
     assert_eq!(r["status"], "geolocated", "{r}");
     std::fs::remove_dir_all(&tiles).ok();
+}
+
+/// Adaptive quality per viewer (VI-05): a viewer whose link loses a third of its packets gets
+/// key frames only, and full rate again once its link has been clean for a while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lossy_viewer_gets_key_frames_only() {
+    use std::time::{Duration, Instant};
+    let (link, vport) = (free_udp_port(), free_udp_port());
+    let mut cfg = config("lossy", vec![("radio", LinkRole::Primary, link)]);
+    cfg.video = Some(VideoConfig {
+        listen: format!("127.0.0.1:{vport}"),
+        aircraft: 1,
+        hfov_deg: 48.0,
+        vfov_deg: 27.0,
+        record: false,
+        terrain: None,
+        webrtc_ips: vec!["127.0.0.1".parse().unwrap()],
+    });
+    let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
+    let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
+        links: vec![format!("127.0.0.1:{link}")],
+        video: Some(skywin_px4sim::video::SimVideo { target: format!("127.0.0.1:{vport}"), ..Default::default() }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let mut obs = Client::login(core.addr, "obs", "ops").await;
+    obs.wait_for("video", 5, |c| video(c)["frames"].as_u64().unwrap_or(0) > 5).await;
+    let (mut viewer, offer, pending) = viewer::Viewer::offer().await;
+    let r = obs.request(json!({"type": "video_offer", "aircraft": 1, "sdp": offer})).await;
+    viewer.accept(pending, r["sdp"].as_str().unwrap());
+    viewer.collect(30, Duration::from_secs(15)).await;
+    assert!(viewer.frames.len() >= 30, "clean link: {} frames", viewer.frames.len());
+    let idr = |f: &Vec<u8>| skywin_core::webrtc::split_nals(f).iter().any(|n| n[0] & 0x1f == 5);
+    assert!(viewer.frames.iter().any(|f| !idr(f)), "full rate sends the frames between key frames");
+
+    // Keep the viewer running while reading the station's snapshots.
+    async fn slow_viewers(obs: &mut Client) -> u64 {
+        while tokio::time::timeout(Duration::from_millis(20), obs.recv()).await.is_ok() {}
+        video(obs)["viewers_slow"].as_u64().unwrap_or(0)
+    }
+    async fn until(viewer: &mut viewer::Viewer, obs: &mut Client, what: &str, within: Duration, want: u64) {
+        let end = Instant::now() + within;
+        loop {
+            viewer.collect(usize::MAX, Duration::from_millis(500)).await;
+            if slow_viewers(obs).await == want {
+                return;
+            }
+            assert!(Instant::now() < end, "{what}: no change within {within:?}");
+        }
+    }
+
+    // A third of the packets lost: the core drops this viewer to key frames only.
+    viewer.lossy = true;
+    until(&mut viewer, &mut obs, "key frames only", Duration::from_secs(15), 1).await;
+    viewer.lossy = false;
+    viewer.collect(usize::MAX, Duration::from_secs(1)).await;
+    let n0 = viewer.frames.len();
+    viewer.collect(usize::MAX, Duration::from_secs(4)).await;
+    let reduced = &viewer.frames[n0..];
+    assert!(!reduced.is_empty(), "key frames still arrive");
+    assert!(reduced.iter().all(idr), "only key frames while reduced");
+    assert!(reduced.len() <= 8, "{} frames in 4 s: not reduced", reduced.len());
+
+    // Clean again: back to full rate after the wait.
+    until(&mut viewer, &mut obs, "full rate", Duration::from_secs(25), 0).await;
+    let n1 = viewer.frames.len();
+    viewer.collect(usize::MAX, Duration::from_secs(3)).await;
+    let full = &viewer.frames[n1..];
+    assert!(full.len() >= 30 && full.iter().any(|f| !idr(f)), "{} frames in 3 s after recovery", full.len());
 }

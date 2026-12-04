@@ -29,6 +29,10 @@ klv: boolean, recording: boolean,
  */
 viewers: number, 
 /**
+ * Of those, viewers getting key frames only because their link loses packets (VI-05).
+ */
+viewers_slow: number, 
+/**
  * Bookmarks of the current recording (or since the core started, when not recording).
  */
 bookmarks: Array<Bookmark>, 
