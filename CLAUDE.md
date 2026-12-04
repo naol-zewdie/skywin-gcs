@@ -41,6 +41,11 @@
   `core/proto/src/api.rs`. The TypeScript types are generated: run `cargo test -p skywin-proto`.
   Never edit `clients/shared/src/schema/` by hand.
 - Clients use only tokens from `clients/shared/src/tokens.css`.
+- Operator-facing text the core writes (alerts, log, confirmations, what-next) is built with
+  `Text::new("English {placeholder}")` (`core/proto/src/text.rs`), with names and figures as
+  values. Run `cargo test -p skywin-proto` to export the templates, then add their Amharic to
+  `clients/shared/src/i18n-am.ts`. Station strings are wrapped in `t()`/`tk()`; the catalogue
+  test (`clients/pilot/src/i18n.test.ts`) fails on a missing entry or a lost placeholder.
 - Status never relies on colour alone: pair it with a shape and text.
 
 ## Tests that need PostgreSQL

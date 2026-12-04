@@ -6,7 +6,7 @@ import type { LogEntry } from "../schema/LogEntry";
 import { bannerAlerts, LEVEL_NAME, utcClock } from "../format";
 import { Icon, type IconName } from "./Icon";
 import { annotateSI } from "../units";
-import { t } from "../i18n";
+import { t, tr } from "../i18n";
 
 const LEVEL_ICON: Record<number, IconName> = { 1: "triangle", 2: "diamond", 3: "circle", 4: "info" };
 
@@ -23,11 +23,11 @@ export function AlertBanner({ alerts, onAck, canAck }: { alerts: Alert[]; onAck:
       <LevelIcon level={top.level} size={22} />
       <div className="banner-text">
         <p className="banner-title">
-          {top.title}
+          {tr(top.title_tr, top.title)}
           {top.count > 1 && <span className="count">{top.count}×</span>}
           {!top.active && <span className="tag">{t("Cleared")}</span>}
         </p>
-        <p className="banner-action">{annotateSI(top.action)}</p>
+        <p className="banner-action">{annotateSI(tr(top.action_tr, top.action))}</p>
         {raw && top.raw && <p className="banner-raw mono">{top.raw}</p>}
       </div>
       {more > 0 && <span className="banner-more">{more} more below</span>}
@@ -80,10 +80,10 @@ export function AlertDrawer({ alerts, log, onAck, canAck }: { alerts: Alert[]; l
                   <LevelIcon level={a.level} />
                   <button className="row-main" onClick={() => setExpanded(expanded === a.id ? null : a.id)} aria-expanded={expanded === a.id}>
                     <span className="row-title">
-                      {a.title}
+                      {tr(a.title_tr, a.title)}
                       {a.count > 1 && <span className="count">{a.count}×</span>}
                     </span>
-                    <span className="row-sub">{annotateSI(a.action)}</span>
+                    <span className="row-sub">{annotateSI(tr(a.action_tr, a.action))}</span>
                     {expanded === a.id && a.raw && <span className="row-raw mono">{a.raw}</span>}
                   </button>
                   <time className="row-time num">{utcClock(a.last_utc_ms)}</time>
@@ -107,7 +107,7 @@ export function AlertDrawer({ alerts, log, onAck, canAck }: { alerts: Alert[]; l
               {[...log].reverse().map((l, i) => (
                 <li key={i} className={`row lvl-row-${l.level}`}>
                   <LevelIcon level={l.level} size={16} />
-                  <span className="row-title">{l.text}</span>
+                  <span className="row-title">{tr(l.text_tr, l.text)}</span>
                   <time className="row-time num">{utcClock(l.t_utc_ms)}</time>
                 </li>
               ))}

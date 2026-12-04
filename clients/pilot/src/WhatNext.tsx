@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import type { FailsafeEvent, MissionProgress, WhatNext } from "@skywin/shared";
-import { t, tk, annotateSI, Icon, type IconName } from "@skywin/shared";
+import { t, tk, tr, annotateSI, Icon, type IconName, type Text } from "@skywin/shared";
 
 const EVENT: Record<FailsafeEvent, { label: string; icon: IconName }> = {
   link_loss: { label: tk("Link lost"), icon: "signal" },
@@ -11,6 +11,20 @@ const EVENT: Record<FailsafeEvent, { label: string; icon: IconName }> = {
   geofence: { label: tk("Geofence"), icon: "route" },
   rc_loss: { label: tk("RC lost"), icon: "satellite" },
 };
+
+// The event is named in the row's label, so its name is left out of the line: the core's
+// "Link lost now: {what}." shows as "{what}." under "Link lost".
+const SHORT: Record<string, string> = {
+  "Link lost now: {what}.": tk("{what}."),
+  "RC lost: {what}.": tk("{what}."),
+  "Geofence: {where}. On breach PX4 will {what}.": tk("{where}. On breach PX4 will {what}."),
+  "Low battery: PX4 only warns at {low} and {crit}; it will not return or land by itself.": tk("PX4 only warns at {low} and {crit}; it will not return or land by itself."),
+};
+
+function line(w: WhatNext): string {
+  const x: Text = w.text_tr?.tpl && SHORT[w.text_tr.tpl] ? { ...w.text_tr, tpl: SHORT[w.text_tr.tpl] } : w.text_tr;
+  return annotateSI(tr(x, w.text));
+}
 
 export function WhatNextPanel({ items }: { items: WhatNext[] }) {
   const [open, setOpen] = useState<FailsafeEvent | null>(null);
@@ -25,7 +39,7 @@ export function WhatNextPanel({ items }: { items: WhatNext[] }) {
               <Icon name={EVENT[w.event].icon} size={18} />
               <span className="wn-text">
                 <strong>{t(EVENT[w.event].label)}</strong>
-                <span>{annotateSI(w.text).replace(/^(Link lost now|RC lost|Geofence|Low battery): /, "")}</span>
+                <span>{line(w)}</span>
               </span>
               {!w.known ? <Icon name="circle" size={16} title={t("Unknown")} /> : w.caution ? <Icon name="diamond" size={16} title={t("Check this")} /> : null}
             </button>

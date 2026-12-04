@@ -189,10 +189,10 @@ camera. From there a commander hands over, accepts, or takes over (tier 3).
 
 ## 10. Amharic
 
-The station pages are translated. Text that the core writes (alert titles and actions,
-confirmation effects, what-next lines, procedure steps and template names) is still in
-English. Report any unclear Amharic wording to the admin; safety wording is reviewed before
-v1.0.
+The station pages are translated, and so are alerts, the message log, confirmations and the
+what-next lines. Still in English: command results, procedure steps, template names and
+PX4's own messages. Names and figures show as the core sends them. Report any unclear Amharic
+wording to the admin; safety wording is reviewed before v1.0.
 
 ## Training outline
 

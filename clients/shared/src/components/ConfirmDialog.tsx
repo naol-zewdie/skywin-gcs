@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ConfirmRequest } from "../schema/ConfirmRequest";
 import { Icon } from "./Icon";
 import { annotateSI } from "../units";
-import { t } from "../i18n";
+import { t, tr } from "../i18n";
 
 export interface PendingConfirm {
   title: string;
@@ -76,11 +76,11 @@ export function ConfirmDialog({
           <h2 id="confirm-title">{pending.title}</h2>
           <span className={`tag ${tier3 ? "tag-crit" : ""}`}>{t("Tier {n}", { n: c.tier })}</span>
         </div>
-        <p className="modal-effect">{annotateSI(c.effect)}</p>
+        <p className="modal-effect">{annotateSI(tr(c.effect_tr, c.effect))}</p>
         {c.warning && (
           <p className="modal-warning" role="alert">
             <Icon name="triangle" size={18} />
-            <span>{annotateSI(c.warning)}</span>
+            <span>{annotateSI(tr(c.warning_tr, c.warning))}</span>
           </p>
         )}
         {c.reason_required && (

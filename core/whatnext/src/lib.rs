@@ -4,7 +4,7 @@
 //! unknown, never guessed (plan section 17).
 
 use serde::Deserialize;
-use skywin_proto::api::{AircraftState, FailsafeEvent, LandedState, WhatNext};
+use skywin_proto::api::{AircraftState, FailsafeEvent, LandedState, Text, WhatNext};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -120,12 +120,32 @@ impl View<'_> {
     }
 }
 
-fn unknown(event: FailsafeEvent, why: &str) -> WhatNext {
-    WhatNext { event, text: format!("Unknown: {why}"), source: String::new(), known: false, caution: true }
+fn wn(event: FailsafeEvent, text: Text, source: String, known: bool, caution: bool) -> WhatNext {
+    WhatNext { event, text: text.render(), text_tr: text, source, known, caution }
 }
 
-fn minutes(s: f64) -> String {
-    if s < 90.0 { format!("{:.0} s", s.max(1.0)) } else { format!("{:.0} min", s / 60.0) }
+fn unknown(event: FailsafeEvent, why: Text) -> WhatNext {
+    wn(event, Text::new("Unknown: {why}").var("why", why), String::new(), false, true)
+}
+
+fn minutes(s: f64) -> Text {
+    if s < 90.0 { Text::lit(format!("{:.0} s", s.max(1.0))) } else { Text::lit(format!("{:.0} min", s / 60.0)) }
+}
+
+fn metres(m: f64) -> Text {
+    Text::lit(format!("{m:.0} m"))
+}
+
+fn pct(p: f64) -> Text {
+    Text::lit(format!("{p:.0}%"))
+}
+
+/// "{what}, about {time}" when the time is known.
+fn about(what: Text, time: Option<f64>) -> Text {
+    match time {
+        Some(t) => Text::new("{what}, about {time}").var("what", what).var("time", minutes(t)),
+        None => what,
+    }
 }
 
 fn airborne(a: &AircraftState) -> bool {
@@ -152,104 +172,108 @@ fn return_time(v: &View, a: &AircraftState) -> Option<f64> {
     Some((cruise_alt - alt) / climb + dist / cruise + cruise_alt / descent)
 }
 
-fn action_phrase(action: &str, v: &View, a: &AircraftState) -> (String, bool) {
+fn action_phrase(action: &str, v: &View, a: &AircraftState) -> (Text, bool) {
     match action {
-        "none" => ("PX4 takes no action".into(), true),
-        "warning" => ("PX4 only warns; the aircraft carries on".into(), true),
-        "hold" => (format!("hold position{}", a.alt_rel_m.map_or(String::new(), |h| format!(" at {h:.0} m"))), false),
+        "none" => (Text::new("PX4 takes no action"), true),
+        "warning" => (Text::new("PX4 only warns; the aircraft carries on"), true),
+        "hold" => (
+            match a.alt_rel_m {
+                Some(h) => Text::new("hold position at {alt}").var("alt", metres(h as f64)),
+                None => Text::new("hold position"),
+            },
+            false,
+        ),
         "return" | "return_then_land" => {
-            let t = return_time(v, a).map_or(String::new(), |t| format!(", about {}", minutes(t)));
+            let t = return_time(v, a);
             if near_home(v, a) == Some(true) {
-                return (format!("descend and land at home{t}"), false);
+                return (about(Text::new("descend and land at home"), t), false);
             }
-            let rtl = v.num("return_alt_m");
-            let alt = match (a.alt_rel_m, rtl) {
-                (Some(h), Some(r)) => format!(" at {:.0} m", (h as f64).max(r)),
-                _ => String::new(),
+            let what = match (a.alt_rel_m, v.num("return_alt_m")) {
+                (Some(h), Some(r)) => Text::new("return home at {alt} by the direct route and land").var("alt", metres((h as f64).max(r))),
+                _ => Text::new("return home by the direct route and land"),
             };
-            (format!("return home{alt} by the direct route and land{t}"), false)
+            (about(what, t), false)
         }
         "land" => {
-            let t = a.alt_rel_m.map_or(String::new(), |h| format!(", about {}", minutes(h as f64 / v.num("descent_speed_ms").unwrap_or(DESCENT_DEFAULT))));
-            (format!("land where it is{t}"), false)
+            let t = a.alt_rel_m.map(|h| h as f64 / v.num("descent_speed_ms").unwrap_or(DESCENT_DEFAULT));
+            (about(Text::new("land where it is"), t), false)
         }
-        "terminate" => ("flight termination: outputs cut, the aircraft falls".into(), true),
-        "disarm" => ("disarm: motors stop, the aircraft falls".into(), true),
-        _ => ("an action this station does not know".into(), true),
+        "terminate" => (Text::new("flight termination: outputs cut, the aircraft falls"), true),
+        "disarm" => (Text::new("disarm: motors stop, the aircraft falls"), true),
+        _ => (Text::new("an action this station does not know"), true),
     }
 }
 
 fn link_loss(v: &View, a: &AircraftState) -> WhatNext {
     let e = FailsafeEvent::LinkLoss;
     let source = v.src(&["link_loss_action", "link_loss_timeout_s", "return_alt_m"]);
-    let Some(action) = v.action("link_loss_action") else { return unknown(e, "link-loss action not read from the aircraft") };
-    let wait = v.num("link_loss_timeout_s").map_or(String::new(), |t| format!("after {t:.0} s, "));
+    let Some(action) = v.action("link_loss_action") else { return unknown(e, Text::new("link-loss action not read from the aircraft")) };
     let (what, caution) = action_phrase(action, v, a);
-    let text = if airborne(a) {
-        format!("Link lost now: {wait}{what}.")
-    } else {
-        format!("In flight, link loss would make PX4 {wait}{what}.")
+    let what = match v.num("link_loss_timeout_s") {
+        Some(t) => Text::new("after {s} s, {what}").var("s", format!("{t:.0}")).var("what", what),
+        None => what,
     };
-    WhatNext { event: e, text, source, known: true, caution }
+    let text = if airborne(a) {
+        Text::new("Link lost now: {what}.").var("what", what)
+    } else {
+        Text::new("In flight, link loss would make PX4 {what}.").var("what", what)
+    };
+    wn(e, text, source, true, caution)
 }
 
 fn rc_loss(v: &View, a: &AircraftState) -> WhatNext {
     let e = FailsafeEvent::RcLoss;
     let source = v.src(&["rc_loss_action"]);
-    let Some(action) = v.action("rc_loss_action") else { return unknown(e, "RC-loss action not read from the aircraft") };
+    let Some(action) = v.action("rc_loss_action") else { return unknown(e, Text::new("RC-loss action not read from the aircraft")) };
     let (what, caution) = action_phrase(action, v, a);
-    WhatNext { event: e, text: format!("RC lost: {what}."), source, known: true, caution }
+    wn(e, Text::new("RC lost: {what}.").var("what", what), source, true, caution)
 }
 
 fn low_battery(v: &View, a: &AircraftState) -> WhatNext {
     let e = FailsafeEvent::LowBattery;
     let source = v.src(&["low_battery_action", "battery_low_fraction", "battery_critical_fraction"]);
-    let Some(action) = v.action("low_battery_action") else { return unknown(e, "low-battery action not read from the aircraft") };
+    let Some(action) = v.action("low_battery_action") else { return unknown(e, Text::new("low-battery action not read from the aircraft")) };
     let (Some(low), Some(crit)) = (v.num("battery_low_fraction"), v.num("battery_critical_fraction")) else {
-        return unknown(e, "battery thresholds not read from the aircraft");
+        return unknown(e, Text::new("battery thresholds not read from the aircraft"));
     };
     let (low, crit) = (low * 100.0, crit * 100.0);
-    let pct = a.battery_pct.filter(|_| !a.battery.stale).map(|p| p as f64);
+    let level = a.battery_pct.filter(|_| !a.battery.stale).map(|p| p as f64);
     let rate = a.battery_rate_pct_min.map(|r| r as f64).filter(|r| *r > 0.01);
     let trigger = match action {
         "warning" => {
-            return WhatNext {
-                event: e,
-                text: format!("Low battery: PX4 only warns at {low:.0}% and {crit:.0}%; it will not return or land by itself."),
-                source,
-                known: true,
-                caution: true,
+            let text = Text::new("Low battery: PX4 only warns at {low} and {crit}; it will not return or land by itself.").var("low", pct(low)).var("crit", pct(crit));
+            return wn(e, text, source, true, true);
+        }
+        "land" => Text::new("At {crit} PX4 lands where it is").var("crit", pct(crit)),
+        _ => Text::new("Return triggers at {crit}").var("crit", pct(crit)),
+    };
+    let text = match (level, rate, airborne(a)) {
+        (Some(p), Some(r), true) if p > crit => {
+            let mins = Text::lit(format!("{:.0}", (p - crit) / r));
+            match (action != "land").then(|| return_time(v, a)).flatten() {
+                Some(t) => Text::new("{trigger} in about {mins} min; landing reserve at home about {reserve}.")
+                    .var("trigger", trigger)
+                    .var("mins", mins)
+                    .var("reserve", pct((crit - r * t / 60.0).max(0.0))),
+                None => Text::new("{trigger} in about {mins} min.").var("trigger", trigger).var("mins", mins),
             }
         }
-        "land" => format!("At {crit:.0}% PX4 lands where it is"),
-        _ => format!("Return triggers at {crit:.0}%"),
+        (Some(p), _, _) if p <= crit => Text::new("{trigger}: the battery is already at {pct}.").var("trigger", trigger).var("pct", pct(p)),
+        (_, None, true) => Text::new("{trigger}; time to that level is known after a minute of flight.").var("trigger", trigger),
+        _ => Text::new("{trigger} (warning at {low}).").var("trigger", trigger).var("low", pct(low)),
     };
-    let text = match (pct, rate, airborne(a)) {
-        (Some(p), Some(r), true) if p > crit => {
-            let mins = (p - crit) / r;
-            let reserve = if action == "land" {
-                String::new()
-            } else {
-                return_time(v, a).map_or(String::new(), |t| format!("; landing reserve at home about {:.0}%", (crit - r * t / 60.0).max(0.0)))
-            };
-            format!("{trigger} in about {mins:.0} min{reserve}.")
-        }
-        (Some(p), _, _) if p <= crit => format!("{trigger}: the battery is already at {p:.0}%."),
-        (_, None, true) => format!("{trigger}; time to that level is known after a minute of flight."),
-        _ => format!("{trigger} (warning at {low:.0}%)."),
-    };
-    WhatNext { event: e, text, source, known: true, caution: pct.is_some_and(|p| p <= low) }
+    wn(e, text, source, true, level.is_some_and(|p| p <= low))
 }
 
 fn geofence(v: &View, a: &AircraftState) -> WhatNext {
     let e = FailsafeEvent::Geofence;
     let source = v.src(&["geofence_action", "geofence_max_hor_m", "geofence_max_ver_m"]);
-    let Some(action) = v.action("geofence_action") else { return unknown(e, "geofence action not read from the aircraft") };
+    let Some(action) = v.action("geofence_action") else { return unknown(e, Text::new("geofence action not read from the aircraft")) };
     let (Some(hor), Some(ver)) = (v.num("geofence_max_hor_m"), v.num("geofence_max_ver_m")) else {
-        return unknown(e, "geofence limits not read from the aircraft");
+        return unknown(e, Text::new("geofence limits not read from the aircraft"));
     };
     if action == "none" || (hor <= 0.0 && ver <= 0.0) {
-        return WhatNext { event: e, text: "No geofence is active on the aircraft.".into(), source, known: true, caution: true };
+        return wn(e, Text::new("No geofence is active on the aircraft."), source, true, true);
     }
     let (what, action_caution) = action_phrase(action, v, a);
     let mut parts = Vec::new();
@@ -257,15 +281,20 @@ fn geofence(v: &View, a: &AircraftState) -> WhatNext {
     if let (true, Some(d)) = (hor > 0.0, a.distance_home_m) {
         let left = hor - d as f64;
         close |= left < 100.0;
-        parts.push(if left > 0.0 { format!("{left:.0} m to the boundary") } else { format!("outside the {hor:.0} m boundary") });
+        parts.push(if left > 0.0 {
+            Text::new("{dist} to the boundary").var("dist", metres(left))
+        } else {
+            Text::new("outside the {dist} boundary").var("dist", metres(hor))
+        });
     }
     if let (true, Some(h)) = (ver > 0.0, a.alt_rel_m) {
         let left = ver - h as f64;
         close |= left < 20.0;
-        parts.push(format!("{:.0} m below the ceiling", left.max(0.0)));
+        parts.push(Text::new("{dist} below the ceiling").var("dist", metres(left.max(0.0))));
     }
-    let where_ = if parts.is_empty() { "position unknown".to_string() } else { parts.join(", ") };
-    WhatNext { event: e, text: format!("Geofence: {where_}. On breach PX4 will {what}."), source, known: true, caution: close || action_caution }
+    let where_ = if parts.is_empty() { Text::new("position unknown") } else { Text::join(parts) };
+    let text = Text::new("Geofence: {where}. On breach PX4 will {what}.").var("where", where_).var("what", what);
+    wn(e, text, source, true, close || action_caution)
 }
 
 /// Time on station (MD-03), in seconds: how long the aircraft can stay before it must start
@@ -290,10 +319,10 @@ pub fn time_on_station_s(mappings: &[Mapping], version: Option<&str>, params: &H
 pub fn evaluate(mappings: &[Mapping], version: Option<&str>, params: &HashMap<String, f64>, a: &AircraftState) -> Vec<WhatNext> {
     let all = [FailsafeEvent::LinkLoss, FailsafeEvent::LowBattery, FailsafeEvent::Geofence, FailsafeEvent::RcLoss];
     let Some(version) = version else {
-        return all.iter().map(|e| unknown(*e, "the aircraft has not reported its PX4 version yet")).collect();
+        return all.iter().map(|e| unknown(*e, Text::new("the aircraft has not reported its PX4 version yet"))).collect();
     };
     let Some(m) = mappings.iter().find(|m| m.applies(version)) else {
-        return all.iter().map(|e| unknown(*e, &format!("PX4 {version} is not in this station's parameter map"))).collect();
+        return all.iter().map(|e| unknown(*e, Text::new("PX4 {version} is not in this station's parameter map").var("version", version.to_string()))).collect();
     };
     let v = View { m, p: params };
     vec![link_loss(&v, a), low_battery(&v, a), geofence(&v, a), rc_loss(&v, a)]

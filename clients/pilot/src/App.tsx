@@ -419,7 +419,7 @@ export function App() {
           <div className="banner-text">
             <p className="banner-title">{core.conn === "open" ? t("No updates from the core service") : t("Connection to the core service lost")}</p>
             <p className="banner-action">
-              Values on screen are frozen. The aircraft keeps flying under PX4. Reconnecting automatically; use QGroundControl if this lasts.
+              {t("Values on screen are frozen. The aircraft keeps flying under PX4. Reconnecting automatically; use QGroundControl if this lasts.")}
             </p>
           </div>
         </div>

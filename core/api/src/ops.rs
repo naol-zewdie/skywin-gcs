@@ -10,7 +10,7 @@ use skywin_commands::policy::{allowed, Action as Perm};
 use skywin_commands::{Notice, NoticeTarget};
 use skywin_missions::protocol;
 use skywin_procedures::{Run, Who};
-use skywin_proto::api::{ClientMsg, ConfirmRequest, MissionOutcome, Reply, Role, StepKind};
+use skywin_proto::api::{ClientMsg, ConfirmRequest, MissionOutcome, Reply, Role, StepKind, Text};
 use skywin_recorder::Actor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,7 +52,7 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}-{}", skywin_recorder::utc_stamp(skywin_proto::time::utc_ms()), hex::encode(b))
 }
 
-fn ask(app: &App, s: &Session, tier: u8, action: Action, effect: String, warning: Option<String>) -> Reply {
+fn ask(app: &App, s: &Session, tier: u8, action: Action, effect: Text, warning: Option<Text>) -> Reply {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).expect("OS random source");
     let token = hex::encode(b);
@@ -62,15 +62,17 @@ fn ask(app: &App, s: &Session, tier: u8, action: Action, effect: String, warning
     pending.retain(|_, p| p.expires > now);
     pending.insert(token.clone(), Pending { session: s.token.clone(), tier, action, expires: now + Duration::from_millis(timeout) });
     Reply::ConfirmRequired {
-        confirm: ConfirmRequest {
+        confirm: Box::new(ConfirmRequest {
             token,
             tier,
-            effect,
-            warning,
+            effect: effect.render(),
+            warning: warning.as_ref().map(Text::render),
+            effect_tr: effect,
+            warning_tr: warning,
             reason_required: tier >= 3,
             expires_in_ms: timeout,
             hold_ms: if tier >= 3 { app.commands.tiers().hold_ms } else { 0 },
-        },
+        }),
     }
 }
 
@@ -138,7 +140,7 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
                 },
                 StepKind::Signoff => {
                     let name = app.vehicles.lock().unwrap().name(aircraft);
-                    ask(app, s, 2, Action::Signoff { aircraft, step }, format!("Sign off \"{text}\" for {name} as {}.", s.display_name), None)
+                    ask(app, s, 2, Action::Signoff { aircraft, step }, Text::new("Sign off \"{step}\" for {name} as {user}.").var("step", text).var("name", name).var("user", s.display_name.as_str()), None)
                 }
                 StepKind::Auto => err("automatic", "automatic checks complete from telemetry; a commander can override them"),
                 StepKind::Manual | StepKind::Value => {
@@ -173,8 +175,8 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
                 s,
                 3,
                 Action::Override { aircraft, step },
-                format!("Override \"{text}\" so the procedure can continue."),
-                Some("The step is marked overridden, in red, in the mission record and the post-flight summary.".into()),
+                Text::new("Override \"{step}\" so the procedure can continue.").var("step", text),
+                Some(Text::new("The step is marked overridden, in red, in the mission record and the post-flight summary.")),
             )
         }
 
@@ -196,8 +198,13 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
                 s,
                 2,
                 Action::Close { aircraft, outcome, reason },
-                format!("Close the mission record for {name} as {}.", format!("{outcome:?}").to_lowercase()),
-                (pending_steps > 0).then(|| format!("{pending_steps} steps are still open; they stay open in the record.")),
+                match outcome {
+                    MissionOutcome::Completed => Text::new("Close the mission record for {name} as completed."),
+                    MissionOutcome::Partial => Text::new("Close the mission record for {name} as partial."),
+                    MissionOutcome::Aborted => Text::new("Close the mission record for {name} as aborted."),
+                }
+                .var("name", name),
+                (pending_steps > 0).then(|| Text::new("{n} steps are still open; they stay open in the record.").var("n", pending_steps.to_string())),
             )
         }
 
@@ -296,13 +303,12 @@ fn upload_request(app: &Arc<App>, s: &Session, aircraft: u8, mission_id: String,
         s,
         2,
         Action::Upload { aircraft, mission_id, step },
-        format!(
-            "Upload {} ({} items, {:.1} km, about {:.0} min) to {name}, then read it back to check it. This replaces the mission on the aircraft.",
-            plan.template_name,
-            plan.items.len(),
-            plan.length_m / 1000.0,
-            plan.duration_s / 60.0
-        ),
+        Text::new("Upload {mission} ({items} items, {length}, about {mins} min) to {name}, then read it back to check it. This replaces the mission on the aircraft.")
+            .var("mission", plan.template_name.as_str())
+            .var("items", plan.items.len().to_string())
+            .var("length", format!("{:.1} km", plan.length_m / 1000.0))
+            .var("mins", format!("{:.0}", plan.duration_s / 60.0))
+            .var("name", name),
         None,
     )
 }

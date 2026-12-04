@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+pub use crate::text::Text;
 
 // ---------------------------------------------------------------------------------------------
 // Roles, commands, modes
@@ -356,6 +357,11 @@ pub struct ConfirmRequest {
     pub effect: String,
     /// Consequence shown in red for tier 3.
     pub warning: Option<String>,
+    /// `effect` and `warning` as translatable text (NF-07).
+    #[serde(default)]
+    pub effect_tr: Text,
+    #[serde(default)]
+    pub warning_tr: Option<Text>,
     pub reason_required: bool,
     #[ts(type = "number")]
     pub expires_in_ms: u64,
@@ -370,7 +376,7 @@ pub struct ConfirmRequest {
 pub enum Reply {
     Ok { detail: Option<String> },
     LoggedIn { session: SessionInfo },
-    ConfirmRequired { confirm: ConfirmRequest },
+    ConfirmRequired { confirm: Box<ConfirmRequest> },
     CommandResult { outcome: CommandOutcome, detail: String },
     Error { code: String, message: String },
     Templates { templates: Vec<TemplateInfo>, procedures: Vec<ProcedureInfo> },
@@ -797,6 +803,11 @@ pub struct Alert {
     pub title: String,
     /// Recommended action, always present.
     pub action: String,
+    /// `title` and `action` as translatable text (NF-07).
+    #[serde(default)]
+    pub title_tr: Text,
+    #[serde(default)]
+    pub action_tr: Text,
     /// Raw source (PX4 STATUSTEXT, measured value), shown on click.
     pub raw: Option<String>,
     pub count: u32,
@@ -818,6 +829,8 @@ pub struct LogEntry {
     pub level: u8,
     pub aircraft: Option<u8>,
     pub text: String,
+    #[serde(default)]
+    pub text_tr: Text,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1137,6 +1150,8 @@ pub struct WhatNext {
     pub event: FailsafeEvent,
     /// "Link lost now: hold 10 s, then return home at 60 m, about 4 min".
     pub text: String,
+    #[serde(default)]
+    pub text_tr: Text,
     /// The parameters used, e.g. "NAV_DLL_ACT=2, COM_DL_LOSS_T=10 s".
     pub source: String,
     /// Unknown: a parameter or the PX4 version is not in the mapping. Never a guess.

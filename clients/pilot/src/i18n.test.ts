@@ -3,7 +3,8 @@
 
 import { describe, expect, it } from "vitest";
 import { AM } from "../../shared/src/i18n-am";
-import { t } from "../../shared/src/i18n";
+import { t, tr } from "../../shared/src/i18n";
+import { CORE_TEXTS } from "../../shared/src/schema/CoreTexts";
 
 // The station's sources as text (Vite reads them at test time).
 const FILES: Record<string, string> = {
@@ -30,6 +31,10 @@ describe("Amharic catalogue", () => {
   it("finds the wrapped strings", () => {
     expect(keys.size).toBeGreaterThan(300);
   });
+  it("has every text the core writes", () => {
+    const missing = CORE_TEXTS.filter((k) => !(k in AM));
+    expect(missing).toEqual([]);
+  });
   it("has every wrapped string", () => {
     const missing = [...keys.keys()].filter((k) => !(k in AM));
     expect(missing).toEqual([]);
@@ -39,7 +44,7 @@ describe("Amharic catalogue", () => {
     expect(broken).toEqual([]);
   });
   it("has no entries left from removed strings", () => {
-    const stale = Object.keys(AM).filter((k) => !keys.has(k));
+    const stale = Object.keys(AM).filter((k) => !keys.has(k) && !CORE_TEXTS.includes(k));
     expect(stale).toEqual([]);
   });
   it("translates and fills placeholders", () => {
@@ -47,5 +52,16 @@ describe("Amharic catalogue", () => {
     expect(t("Take off to {alt}", { alt: "20 m" }, "am")).toContain("20 m");
     expect(t("Take off to {alt}", { alt: "20 m" }, "am")).not.toBe("Take off to 20 m");
     expect(t("A string nobody wrapped", undefined, "am")).toBe("A string nobody wrapped");
+  });
+  it("translates core text part by part, keeping plain values", () => {
+    const x = {
+      tpl: "Link lost now: {what}.",
+      vars: { what: { tpl: "hold position at {alt}", vars: { alt: { tpl: "30 m", vars: {} } } } },
+    };
+    expect(tr(x, "fallback", "en")).toBe("Link lost now: hold position at 30 m.");
+    const am = tr(x, "fallback", "am");
+    expect(am).toContain("30 m");
+    expect(am).not.toContain("hold position");
+    expect(tr(undefined, "Rendered by an older core", "am")).toBe("Rendered by an older core");
   });
 });

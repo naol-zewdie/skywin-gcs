@@ -6,6 +6,7 @@
 
 import { useSyncExternalStore } from "react";
 import { AM } from "./i18n-am";
+import type { Text } from "./schema/Text";
 
 export type Lang = "en" | "am";
 export const LANGS: Record<Lang, string> = { en: "English", am: "አማርኛ" };
@@ -57,4 +58,16 @@ export const tk = (en: string): string => en;
 export function t(en: string, vars?: Record<string, string | number>, lang: Lang = current): string {
   const s = lang === "am" ? (AM[en] ?? en) : en;
   return vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s;
+}
+
+/**
+ * Text the core wrote (alerts, confirmations, what-next): its English template and values,
+ * translated part by part. Values that are plain (names, figures, PX4's words) show as sent.
+ * Without a template (an older core), the English the core rendered is shown.
+ */
+export function tr(x: Text | null | undefined, fallback = "", lang: Lang = current): string {
+  if (!x || !x.tpl) return fallback;
+  const vars: Record<string, string> = {};
+  for (const [k, v] of Object.entries(x.vars ?? {})) if (v) vars[k] = tr(v, "", lang);
+  return t(x.tpl, vars, lang);
 }

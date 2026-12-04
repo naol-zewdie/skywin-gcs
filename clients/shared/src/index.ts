@@ -56,6 +56,7 @@ export type { Poi } from "./schema/Poi";
 export type { OpsSyncStatus } from "./schema/OpsSyncStatus";
 export type { GimbalState } from "./schema/GimbalState";
 export type { GimbalYawFrame } from "./schema/GimbalYawFrame";
+export type { Text } from "./schema/Text";
 export type { SigningState } from "./schema/SigningState";
 export type { SigningAction } from "./schema/SigningAction";
 export type { SigningKeyInfo } from "./schema/SigningKeyInfo";

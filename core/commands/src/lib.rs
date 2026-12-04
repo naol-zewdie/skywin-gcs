@@ -17,7 +17,7 @@ use authority::Authority;
 use policy::{allowed, Action, Tiers};
 use serde_json::json;
 use skywin_links::LinkManager;
-use skywin_proto::api::{AuthorityAction, CommandOutcome, ConfirmRequest, FlightCommand, PayloadCommand, Reply, Role, SigningAction};
+use skywin_proto::api::{AuthorityAction, CommandOutcome, ConfirmRequest, FlightCommand, PayloadCommand, Reply, Role, SigningAction, Text};
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::MavMessage;
 use skywin_recorder::{Actor, AuditLog};
@@ -315,44 +315,51 @@ impl CommandService {
         if tier == 1 {
             return self.apply_authority(who, aircraft, action, tier, None);
         }
-        let (effect, warning) = match &action {
-            AuthorityAction::Claim => (format!("Take command authority for {name}."), None),
-            AuthorityAction::Release => (format!("Release command authority for {name}."), None),
+        let at = |user: &str, station: &str| Text::new("{user} at {station}").var("user", user).var("station", station);
+        let (effect, warning): (Text, Option<Text>) = match &action {
+            AuthorityAction::Claim => (Text::new("Take command authority for {name}."), None),
+            AuthorityAction::Release => (Text::new("Release command authority for {name}."), None),
             AuthorityAction::Request => {
                 let holder = self.authority.lock().unwrap().holder(aircraft).cloned();
                 (
-                    format!(
-                        "Ask {} to hand command authority for {name} to this station.",
-                        holder.map_or("the holder".into(), |h| format!("{} at {}", h.username, h.station))
-                    ),
+                    Text::new("Ask {holder} to hand command authority for {name} to this station.")
+                        .var("holder", holder.map_or(Text::new("the holder"), |h| at(&h.username, &h.station))),
                     None,
                 )
             }
-            AuthorityAction::Offer { to_station } => (format!("Offer command authority for {name} to station {to_station}. You keep it until they accept."), None),
+            AuthorityAction::Offer { to_station } => (
+                Text::new("Offer command authority for {name} to station {station}. You keep it until they accept.").var("station", to_station.as_str()),
+                None,
+            ),
             AuthorityAction::Accept => {
                 let t = self.authority.lock().unwrap().transfer(aircraft).cloned();
                 match t {
-                    Some(t) if t.kind == skywin_proto::api::TransferKind::Request => {
-                        (format!("Hand command authority for {name} to {} at {}. This station can no longer command it.", t.from_user, t.from_station), None)
-                    }
-                    Some(t) => (format!("Take command authority for {name} from {} at {}. This station will fly it.", t.from_user, t.from_station), None),
-                    None => (format!("Accept the pending transfer for {name}."), None),
+                    Some(t) if t.kind == skywin_proto::api::TransferKind::Request => (
+                        Text::new("Hand command authority for {name} to {who}. This station can no longer command it.").var("who", at(&t.from_user, &t.from_station)),
+                        None,
+                    ),
+                    Some(t) => (
+                        Text::new("Take command authority for {name} from {who}. This station will fly it.").var("who", at(&t.from_user, &t.from_station)),
+                        None,
+                    ),
+                    None => (Text::new("Accept the pending transfer for {name}."), None),
                 }
             }
-            AuthorityAction::Decline | AuthorityAction::ClaimPayload | AuthorityAction::ReleasePayload => {
-                (format!("{} for {name}.", policy::authority_name(&action).replace('_', " ")), None)
-            }
+            AuthorityAction::Decline => (Text::new("Decline the transfer for {name}."), None),
+            AuthorityAction::ClaimPayload => (Text::new("Take camera control for {name}."), None),
+            AuthorityAction::ReleasePayload => (Text::new("Release camera control for {name}."), None),
             AuthorityAction::TakeOver => {
                 let holder = self.authority.lock().unwrap().holder(aircraft).cloned();
                 (
-                    format!("Take command authority for {name} now, without waiting for the holder."),
+                    Text::new("Take command authority for {name} now, without waiting for the holder."),
                     Some(match holder {
-                        Some(h) => format!("{} at {} loses command of {name} immediately.", h.username, h.station),
-                        None => "Nobody holds authority now; a normal claim is enough.".into(),
+                        Some(h) => Text::new("{who} loses command of {name} immediately.").var("who", at(&h.username, &h.station)).var("name", name.as_str()),
+                        None => Text::new("Nobody holds authority now; a normal claim is enough."),
                     }),
                 )
             }
         };
+        let effect = effect.var("name", name.as_str());
         self.ask_confirmation(who, aircraft, req, tier, effect, warning).into()
     }
 
@@ -367,14 +374,16 @@ impl CommandService {
         let id = self.links.signer().and_then(|s| s.pending_key(aircraft)).map(|(id, _)| id).unwrap_or_default();
         let (effect, warning) = match action {
             SigningAction::LoadKey => (
-                format!("Send signing key {id} to {name}. Once {name} signs with it, this station signs every message to {name} with it."),
-                Some(format!("Where {name} enforces signing, any station without this key can no longer command it.")),
+                Text::new("Send signing key {id} to {name}. Once {name} signs with it, this station signs every message to {name} with it."),
+                Text::new("Where {name} enforces signing, any station without this key can no longer command it."),
             ),
             SigningAction::ConfirmKeyLoaded => (
-                format!("Treat key {id} as loaded on {name} without seeing {name} use it, and sign every message to {name} with it."),
-                Some(format!("If {name} does not hold this key and enforces signing, it will ignore this station.")),
+                Text::new("Treat key {id} as loaded on {name} without seeing {name} use it, and sign every message to {name} with it."),
+                Text::new("If {name} does not hold this key and enforces signing, it will ignore this station."),
             ),
         };
+        let effect = effect.var("id", id.as_str()).var("name", name.as_str());
+        let warning = Some(warning.var("name", name.as_str()));
         if tier == 1 {
             return self.apply_signing(who, aircraft, action, tier, None).await;
         }
@@ -458,8 +467,8 @@ impl CommandService {
         aircraft: u8,
         request: Request,
         tier: u8,
-        effect: String,
-        warning: Option<String>,
+        effect: Text,
+        warning: Option<Text>,
     ) -> Reply {
         let token = random_token();
         let mut pending = self.pending.lock().unwrap();
@@ -476,15 +485,17 @@ impl CommandService {
             },
         );
         Reply::ConfirmRequired {
-            confirm: ConfirmRequest {
+            confirm: Box::new(ConfirmRequest {
                 token,
                 tier,
-                effect,
-                warning,
+                effect: effect.render(),
+                warning: warning.as_ref().map(Text::render),
+                effect_tr: effect,
+                warning_tr: warning,
                 reason_required: tier >= 3,
                 expires_in_ms: self.tiers.confirm_timeout_ms,
                 hold_ms: if tier >= 3 { self.tiers.hold_ms } else { 0 },
-            },
+            }),
         }
     }
 

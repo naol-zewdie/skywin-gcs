@@ -1,7 +1,7 @@
 //! Flight command -> MAVLink COMMAND_LONG for PX4 (the same commands QGroundControl's PX4
 //! plugin sends). Mode changes use MAV_CMD_DO_SET_MODE with PX4 custom modes.
 
-use skywin_proto::api::{FlightCommand, FlightMode, PayloadCommand};
+use skywin_proto::api::{FlightCommand, FlightMode, PayloadCommand, Text};
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::px4;
 use skywin_vehicle::Vehicle;
@@ -103,42 +103,44 @@ pub fn validate(cmd: &FlightCommand, v: &Vehicle) -> Result<(), String> {
 }
 
 /// Plain-language effect for the confirmation dialog, and the red warning for tier 3.
-pub fn effect(cmd: &FlightCommand, v: &Vehicle, name: &str) -> (String, Option<String>) {
+pub fn effect(cmd: &FlightCommand, v: &Vehicle, name: &str) -> (Text, Option<Text>) {
     let dist = v.distance_home_m().map(|d| if d >= 1000.0 { format!("{:.1} km", d / 1000.0) } else { format!("{d:.0} m") });
+    let e = |tpl: Text| tpl.var("name", name);
     match cmd {
-        FlightCommand::Arm => (format!("Arm the motors on {name}. Propellers may start spinning."), None),
-        FlightCommand::Disarm => (format!("Disarm the motors on {name}."), None),
-        FlightCommand::Takeoff { altitude_m } => {
-            (format!("{name} takes off, climbs to {altitude_m:.0} m above home and holds there."), None)
-        }
+        FlightCommand::Arm => (e(Text::new("Arm the motors on {name}. Propellers may start spinning.")), None),
+        FlightCommand::Disarm => (e(Text::new("Disarm the motors on {name}.")), None),
+        FlightCommand::Takeoff { altitude_m } => (
+            e(Text::new("{name} takes off, climbs to {alt} above home and holds there.").var("alt", format!("{altitude_m:.0} m"))),
+            None,
+        ),
         FlightCommand::Land => (
-            format!(
-                "{name} lands at its current position{}.",
-                v.alt_rel_m.map_or(String::new(), |a| format!(" (now {a:.0} m above home)"))
-            ),
+            e(match v.alt_rel_m {
+                Some(a) => Text::new("{name} lands at its current position (now {alt} above home).").var("alt", format!("{a:.0} m")),
+                None => Text::new("{name} lands at its current position."),
+            }),
             None,
         ),
         FlightCommand::ReturnToLaunch => (
-            format!(
-                "{name} returns home{} at PX4's configured return altitude and lands.",
-                dist.map_or(String::new(), |d| format!(" ({d} away)"))
-            ),
+            e(match dist {
+                Some(d) => Text::new("{name} returns home ({dist} away) at PX4's configured return altitude and lands.").var("dist", d),
+                None => Text::new("{name} returns home at PX4's configured return altitude and lands."),
+            }),
             None,
         ),
-        FlightCommand::Hold => (format!("{name} stops and holds its current position and altitude."), None),
-        FlightCommand::StartMission => (format!("{name} flies the mission loaded on the aircraft."), None),
-        FlightCommand::SetMode { mode } => (format!("Switch {name} to {mode:?} mode."), None),
+        FlightCommand::Hold => (e(Text::new("{name} stops and holds its current position and altitude.")), None),
+        FlightCommand::StartMission => (e(Text::new("{name} flies the mission loaded on the aircraft.")), None),
+        FlightCommand::SetMode { mode } => (e(Text::new("Switch {name} to {mode} mode.").var("mode", format!("{mode:?}"))), None),
         FlightCommand::ForceDisarm => (
-            format!("Stop all motors on {name} immediately."),
+            e(Text::new("Stop all motors on {name} immediately.")),
             Some(if v.airborne() {
-                "The aircraft is or may be airborne: it will fall.".into()
+                Text::new("The aircraft is or may be airborne: it will fall.")
             } else {
-                "Motors stop at once, whatever the aircraft is doing.".into()
+                Text::new("Motors stop at once, whatever the aircraft is doing.")
             }),
         ),
         FlightCommand::FlightTermination => (
-            format!("Flight termination on {name}: PX4 cuts the outputs (and fires the parachute if fitted)."),
-            Some("The flight cannot be recovered after this. Use only to prevent harm.".into()),
+            e(Text::new("Flight termination on {name}: PX4 cuts the outputs (and fires the parachute if fitted).")),
+            Some(Text::new("The flight cannot be recovered after this. Use only to prevent harm.")),
         ),
     }
 }
