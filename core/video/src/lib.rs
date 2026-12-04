@@ -3,6 +3,7 @@
 //! - [`klv`]: the MISB ST 0601 UAS Datalink Local Set carried next to the video (VI-01);
 //! - [`geo`]: camera rays, the footprint on the ground and click-to-geolocate with an accuracy
 //!   estimate (VI-02, VI-03), against a [`geo::Terrain`];
+//! - [`hgt`]: offline elevation from SRTM-style `.hgt` height tiles (NF-05);
 //! - [`pose`]: the camera pose, from KLV or, without KLV, from MAVLink telemetry.
 //!
 //! - [`ingest`]: MPEG-TS over UDP from the payload: status, live frames and KLV, recording;
@@ -13,6 +14,7 @@
 //! point rather than a guessed one.
 
 pub mod geo;
+pub mod hgt;
 pub mod ingest;
 pub mod klv;
 pub mod pose;

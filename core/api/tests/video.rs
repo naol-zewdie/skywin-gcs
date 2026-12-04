@@ -354,3 +354,72 @@ async fn bookmarks_and_replay_export() {
     assert!(events.contains("bookmarked the video at") && events.contains("(vehicle: white van)"), "{events}");
     assert!(events.contains("2 bookmarks") && events.contains("export.json"), "{events}");
 }
+
+/// Elevation tiles (NF-05): with an SRTM-style tile whose ground lies 20 m below the
+/// simulator's home, the frame centre lands where that ground is, not where level ground at
+/// home height would put it. A folder without tiles stops the core at start-up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn elevation_tiles_place_the_frame_centre() {
+    const GROUND: f64 = HOME_ALT - 20.0;
+    let tiles = std::env::temp_dir().join(format!("skywin-e2e-hgt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tiles);
+    std::fs::create_dir_all(&tiles).unwrap();
+    let video_cfg = |vport: u16, dir: &std::path::Path| VideoConfig {
+        listen: format!("127.0.0.1:{vport}"),
+        aircraft: 1,
+        hfov_deg: 48.0,
+        vfov_deg: 27.0,
+        record: false,
+        terrain: Some(TerrainConfig::Hgt { dir: dir.to_path_buf(), sigma_m: 3.0 }),
+        webrtc_ips: vec![],
+    };
+
+    // No tiles yet: the core refuses to start rather than run without its elevation model.
+    let mut cfg = config("hgt-empty", vec![("radio", LinkRole::Primary, free_udp_port())]);
+    cfg.video = Some(video_cfg(free_udp_port(), &tiles));
+    let err = skywin_core::start(cfg, users()).await.err().expect("no tiles must stop the core");
+    assert!(format!("{err:#}").contains("no .hgt tiles"), "{err:#}");
+
+    // One 3 arc-second tile covering the simulator's home (8.98°N, 38.76°E), level at GROUND.
+    let sample = (GROUND as i16).to_be_bytes();
+    std::fs::write(tiles.join("N08E038.hgt"), sample.repeat(1201 * 1201)).unwrap();
+    let (link, vport) = (free_udp_port(), free_udp_port());
+    let mut cfg = config("hgt", vec![("radio", LinkRole::Primary, link)]);
+    cfg.video = Some(video_cfg(vport, &tiles));
+    let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
+    let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
+        links: vec![format!("127.0.0.1:{link}")],
+        video: Some(skywin_px4sim::video::SimVideo { target: format!("127.0.0.1:{vport}"), ..Default::default() }),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let mut lead = Client::login(core.addr, "lead", "lead-1").await;
+    lead.wait_connected().await;
+    lead.wait_for("video", 5, |c| video(c)["frames"].as_u64().unwrap_or(0) > 10).await;
+    assert_eq!(lead.authority("claim").await["status"], "ok");
+    assert_eq!(lead.request(json!({"type": "authority", "aircraft": 1, "action": {"kind": "claim_payload"}})).await["status"], "ok");
+    assert_eq!(outcome(&lead.confirmed(json!({"kind": "arm"}), None).await), "accepted");
+    lead.wait_for("armed", 5, |c| c.aircraft()["armed"] == true).await;
+    assert_eq!(outcome(&lead.confirmed(json!({"kind": "takeoff", "altitude_m": 30}), None).await), "accepted");
+    lead.wait_for("at 30 m", 30, |c| c.aircraft()["alt_rel_m"].as_f64().unwrap_or(0.0) > 29.0).await;
+    let r = lead.request(json!({"type": "payload", "aircraft": 1, "command": {"kind": "point", "pitch_deg": -60, "yaw_deg": 0}})).await;
+    assert_eq!(outcome(&r), "accepted", "{r}");
+    lead.wait_for("gimbal at -60", 10, |c| (c.aircraft()["gimbal"]["pitch_deg"].as_f64().unwrap_or(0.0) + 60.0).abs() < 0.5).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    lead.recv().await;
+
+    // About 50 m above the tile's ground: the centre is 50 / tan(60°) ≈ 29 m out, where level
+    // ground at home height would give about 17 m.
+    let a = lead.aircraft();
+    let v = video(&lead);
+    let here = (a["lat"].as_f64().unwrap(), a["lon"].as_f64().unwrap());
+    let h = a["alt_amsl_m"].as_f64().unwrap() - GROUND;
+    let center = (v["center"]["lat"].as_f64().unwrap(), v["center"]["lon"].as_f64().unwrap());
+    let want = h / 60f64.to_radians().tan();
+    assert!((dist(here, center) - want).abs() < 1.5, "centre {:.1} m out, expected {want:.1} m over the tile", dist(here, center));
+    assert!((v["center"]["alt_m"].as_f64().unwrap_or(f64::NAN) - GROUND).abs() < 0.5, "{}", v["center"]);
+    let r = lead.request(json!({"type": "geolocate", "aircraft": 1, "u": 0.5, "v": 0.5})).await;
+    assert_eq!(r["status"], "geolocated", "{r}");
+    std::fs::remove_dir_all(&tiles).ok();
+}

@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 use skywin_proto::api::{AircraftState, Bookmark, Freshness, GeoPoint, KlvReadout, VideoState};
 use skywin_video::geo::{Flat, GeoError, GroundPoint, Terrain};
+use skywin_video::hgt::HgtTerrain;
 use skywin_video::ingest::Ingest;
 use skywin_video::klv::Klv;
 use skywin_video::pose::{Optics, Pose, PoseSource};
@@ -44,6 +45,10 @@ pub enum TerrainConfig {
     /// flat operating areas. `sigma_m`: how far the real ground may differ (one standard
     /// deviation), included in every accuracy radius.
     Flat { elevation_m: f64, sigma_m: f64 },
+    /// SRTM-style `.hgt` height tiles in one folder (NF-05), named like `N08E038.hgt`.
+    /// `sigma_m`: the model's height error, one standard deviation (about 8 m for SRTM and
+    /// Copernicus 30 m tiles on open ground; more in steep or wooded terrain).
+    Hgt { dir: std::path::PathBuf, sigma_m: f64 },
 }
 
 fn default_aircraft() -> u8 {
@@ -78,6 +83,11 @@ impl VideoConfig {
         {
             anyhow::bail!("video.terrain.flat: elevation_m or sigma_m out of range");
         }
+        if let Some(TerrainConfig::Hgt { sigma_m, .. }) = &self.terrain
+            && !(0.0..1000.0).contains(sigma_m)
+        {
+            anyhow::bail!("video.terrain.hgt: sigma_m out of range");
+        }
         Ok(())
     }
 }
@@ -91,6 +101,14 @@ impl Video {
         tokio::spawn(ingest.clone().run(sock));
         let terrain: Option<Box<dyn Terrain + Send + Sync>> = match &cfg.terrain {
             Some(TerrainConfig::Flat { elevation_m, sigma_m }) => Some(Box::new(Flat { elevation_m: *elevation_m, sigma_m: *sigma_m })),
+            Some(TerrainConfig::Hgt { dir, sigma_m }) => {
+                let (dir, sigma) = (dir.clone(), *sigma_m);
+                let t = tokio::task::spawn_blocking(move || HgtTerrain::load(&dir, sigma))
+                    .await?
+                    .map_err(|e| anyhow::anyhow!("video.terrain.hgt: {e}"))?;
+                tracing::info!(tiles = ?t.corners(), "elevation tiles loaded");
+                Some(Box::new(t))
+            }
             None => None,
         };
         tracing::info!(listen = %addr, aircraft = cfg.aircraft, terrain = cfg.terrain.is_some(), "video ingest on");
@@ -289,5 +307,12 @@ webrtc_ips: [192.168.1.20]
         c.validate().unwrap();
         assert!(matches!(c.terrain, Some(TerrainConfig::Flat { elevation_m, .. }) if elevation_m == 2355.0));
         assert!(c.record && c.webrtc_ips.len() == 1);
+        let c: VideoConfig = serde_yaml::from_str("listen: 0.0.0.0:5600
+hfov_deg: 48
+vfov_deg: 27
+terrain: {kind: hgt, dir: data/elevation, sigma_m: 8}
+").unwrap();
+        c.validate().unwrap();
+        assert!(matches!(&c.terrain, Some(TerrainConfig::Hgt { dir, sigma_m }) if dir.ends_with("elevation") && *sigma_m == 8.0));
     }
 }

@@ -38,7 +38,9 @@ flightlens:
 # metadata (MISB ST 0601). It is recorded into each mission record of that aircraft. The
 # footprint and click-to-geolocate need a ground model; without `terrain` no ground point is
 # given. Level ground is an explicit choice for flat areas, with how far the real ground may
-# differ (sigma_m). Simulator: px4sim --video 127.0.0.1:5600
+# differ (sigma_m). With elevation tiles installed (SRTM-style .hgt files such as N08E038.hgt,
+# one per 1 degree cell, all in one folder) use {kind: hgt, dir: data/elevation, sigma_m: 8};
+# outside the installed tiles no ground point is given. Simulator: px4sim --video 127.0.0.1:5600
 # video:
 #   listen: 0.0.0.0:5600
 #   aircraft: 1
