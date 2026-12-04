@@ -39,9 +39,10 @@ pub struct Config {
     /// flies without it and catches up when it is reachable.
     #[serde(default)]
     pub ops_server: Option<skywin_sync::ops::OpsServerConfig>,
-    /// The payload's video (plan section 9). Optional.
-    #[serde(default)]
-    pub video: Option<crate::video::VideoConfig>,
+    /// The payloads' video (plan section 9). Optional: one payload, or a list with one entry
+    /// per aircraft, each on its own UDP port.
+    #[serde(default, deserialize_with = "crate::video::one_or_many")]
+    pub video: Vec<crate::video::VideoConfig>,
     #[serde(default)]
     pub alerts: AlertConfig,
     /// Built pilot station to serve at `/` (optional).
@@ -61,6 +62,65 @@ pub struct Config {
     pub link_timings: LinkTimings,
     #[serde(default)]
     pub stale_after: StaleAfter,
+    /// Public keys of the release signers this station trusts (`*.pub`, SE-05). An update is
+    /// installed only if its package is signed by one of them.
+    #[serde(default = "default_release_keys")]
+    pub release_keys_dir: PathBuf,
+    /// MAVLink 2 message signing with per-aircraft keys (SE-03). Without it frames go unsigned.
+    #[serde(default)]
+    pub signing: Option<SigningConfig>,
+    /// The signing key passphrase, when `signing.protect` is a passphrase: read from its
+    /// environment variable at start-up (or given by a test). Never read from the config file.
+    #[serde(skip)]
+    pub signing_passphrase: Option<String>,
+}
+
+/// `signing:` in the station config.
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct SigningConfig {
+    /// The key file. Default: `<data_dir>/signing/keys.json`.
+    #[serde(default)]
+    pub keys_file: Option<PathBuf>,
+    /// How the keys are protected at rest: `os` (Windows data protection for the core's
+    /// account; the default) or `{passphrase_env: NAME}` (a passphrase of at least 12
+    /// characters in that environment variable).
+    #[serde(default)]
+    pub protect: SigningProtect,
+}
+
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SigningProtect {
+    #[default]
+    Os,
+    PassphraseEnv(String),
+}
+
+impl Config {
+    /// The signing key file, when signing is configured.
+    pub fn signing_keys_path(&self) -> Option<PathBuf> {
+        let s = self.signing.as_ref()?;
+        Some(s.keys_file.clone().unwrap_or_else(|| self.data_dir.join("signing").join("keys.json")))
+    }
+
+    /// Open the signing keys. A missing passphrase, a wrong one or a damaged file stops the
+    /// core: it must not run guessing which keys it holds.
+    pub fn open_signing_keys(&self) -> anyhow::Result<Option<skywin_signing::KeyStore>> {
+        let (Some(s), Some(path)) = (&self.signing, self.signing_keys_path()) else { return Ok(None) };
+        let protect = match &s.protect {
+            SigningProtect::Os => skywin_signing::Protect::Os,
+            SigningProtect::PassphraseEnv(var) => {
+                let pw = match &self.signing_passphrase {
+                    Some(p) => p.clone(),
+                    None => std::env::var(var).map_err(|_| {
+                        anyhow::anyhow!("signing: the key passphrase is not set; put it in the environment variable {var}")
+                    })?,
+                };
+                skywin_signing::Protect::Passphrase(pw)
+            }
+        };
+        Ok(Some(skywin_signing::KeyStore::open(&path, protect)?))
+    }
 }
 
 /// PEM files for the station's TLS certificate (see `skywin-core tls self-signed`).
@@ -78,6 +138,7 @@ fn default_procedures() -> PathBuf { "config/procedures".into() }
 fn default_px4_params() -> PathBuf { "config/px4-params".into() }
 fn default_maintenance() -> PathBuf { "config/maintenance.yaml".into() }
 fn default_true() -> bool { true }
+fn default_release_keys() -> PathBuf { "config/release-keys".into() }
 
 impl Config {
     /// Load the YAML file; relative paths inside it are relative to the current directory
@@ -111,9 +172,7 @@ impl Config {
         if let Some(o) = &self.ops_server {
             o.validate()?;
         }
-        if let Some(v) = &self.video {
-            v.validate()?;
-        }
+        crate::video::validate_all(&self.video)?;
         if let Some(f) = &self.flightlens {
             f.validate()?;
         }
@@ -161,5 +220,37 @@ mod tests {
         cfg.tls = Some(TlsConfig { cert: "c.pem".into(), key: "k.pem".into() });
         cfg.listen = "0.0.0.0:8710".into();
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn video_is_one_payload_or_a_list() {
+        let base = include_str!("../../../config/station.yaml");
+        let parse = |video: &str| serde_yaml::from_str::<Config>(&format!("{base}\n{video}"));
+        assert!(parse("").unwrap().video.is_empty());
+        assert!(parse("video:\n").unwrap().video.is_empty());
+        let one = parse("video:\n  listen: 0.0.0.0:5600\n  hfov_deg: 40\n  vfov_deg: 30\n").unwrap();
+        assert_eq!(one.video.len(), 1);
+        assert_eq!(one.video[0].aircraft, 1);
+        one.validate().unwrap();
+        let two = parse(
+            "video:\n  - {listen: 0.0.0.0:5600, aircraft: 1, hfov_deg: 40, vfov_deg: 30}\n  - {listen: 0.0.0.0:5601, aircraft: 2, hfov_deg: 60, vfov_deg: 34}\n",
+        )
+        .unwrap();
+        assert_eq!(two.video.iter().map(|v| v.aircraft).collect::<Vec<_>>(), [1, 2]);
+        two.validate().unwrap();
+        // A mistake in a field names the field.
+        let e = parse("video:\n  listen: 0.0.0.0:5600\n  hfov_deg: wide\n  vfov_deg: 30\n").unwrap_err().to_string();
+        assert!(e.contains("hfov_deg") || e.contains("invalid type"), "{e}");
+        // One camera per aircraft; one payload per port.
+        let same_aircraft = parse(
+            "video:\n  - {listen: 0.0.0.0:5600, aircraft: 1, hfov_deg: 40, vfov_deg: 30}\n  - {listen: 0.0.0.0:5601, aircraft: 1, hfov_deg: 40, vfov_deg: 30}\n",
+        )
+        .unwrap();
+        assert!(same_aircraft.validate().unwrap_err().to_string().contains("more than one payload"));
+        let same_port = parse(
+            "video:\n  - {listen: 0.0.0.0:5600, aircraft: 1, hfov_deg: 40, vfov_deg: 30}\n  - {listen: 127.0.0.1:5600, aircraft: 2, hfov_deg: 40, vfov_deg: 30}\n",
+        )
+        .unwrap();
+        assert!(same_port.validate().unwrap_err().to_string().contains("UDP port"));
     }
 }

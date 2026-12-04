@@ -1,0 +1,25 @@
+[package]
+name = "skywin-signing"
+description = "MAVLink 2 message signing (SE-03): frame signing and checks, per-aircraft keys stored encrypted, key history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+skywin-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sha2 = "0.10"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+getrandom = "0.2"
+hex = "0.4"
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+mavlink = { version = "0.21.0", default-features = false, features = ["std", "dialect-common", "mav2-message-signing"] }

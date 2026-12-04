@@ -33,3 +33,9 @@ authority:
   # Camera and gimbal authority (separate from flight authority).
   claim_payload: 1
   release_payload: 1
+
+# MAVLink signing keys (SE-03), admin only. A wrong key locks every station without it out
+# of the aircraft, so both are dangerous: the loader refuses them below tier 3.
+signing:
+  load_key: 3
+  confirm_key_loaded: 3

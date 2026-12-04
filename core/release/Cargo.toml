@@ -1,0 +1,20 @@
+[package]
+name = "skywin-release"
+description = "Signed release packages for Skywin GCS stations: pack, verify, install, roll back (SE-05)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "skywin-release"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+ring = "0.17"
+sha2 = "0.10"
+hex = "0.4"
+clap = { version = "4", features = ["derive"] }

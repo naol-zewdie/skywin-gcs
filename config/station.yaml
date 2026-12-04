@@ -48,6 +48,10 @@ flightlens:
 #   vfov_deg: 27
 #   terrain: {kind: flat, elevation_m: 2355, sigma_m: 10}
 #   webrtc_ips: []    # addresses browsers reach the live view on; empty: found automatically
+# Several aircraft with payloads: a list, one entry per aircraft, each on its own UDP port.
+# video:
+#   - {listen: 0.0.0.0:5600, aircraft: 1, hfov_deg: 48, vfov_deg: 27, terrain: {kind: flat, elevation_m: 2355, sigma_m: 10}}
+#   - {listen: 0.0.0.0:5601, aircraft: 2, hfov_deg: 48, vfov_deg: 27, terrain: {kind: flat, elevation_m: 2355, sigma_m: 10}}
 static_dir: clients/pilot/dist  # built pilot station served at /
 
 # Command authority is kept this long when the holder's client disconnects (crash, reboot).
@@ -111,3 +115,12 @@ stale_after:
   battery_ms: 5000
   gps_ms: 3000
   health_ms: 5000
+
+# MAVLink 2 message signing with one key per aircraft (SE-03). Off without this section.
+# An admin makes each aircraft's key on the Keys page and loads it with the aircraft disarmed
+# on the ground; set MAV_SIGN_CFG on the aircraft (1 or 2) so it refuses unsigned commands.
+# Keys are stored encrypted: `os` uses Windows data protection for the core's account;
+# `{passphrase_env: NAME}` reads a passphrase (12 characters or more) from that variable.
+# signing:
+#   keys_file: data/signing/keys.json
+#   protect: os

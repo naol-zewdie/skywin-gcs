@@ -90,6 +90,9 @@ pub struct Inbound {
     pub link: String,
     pub frame: Frame,
     pub at: Instant,
+    /// Set when this frame showed that the aircraft holds its pending signing key, which is
+    /// now the active key (SE-03).
+    pub promoted: Option<skywin_signing::Promoted>,
 }
 
 #[derive(Debug)]
@@ -131,6 +134,8 @@ pub(crate) struct Inner {
     /// Recently seen (sysid, compid, msgid, payload hash) to drop the copy from a second link.
     recent: Mutex<HashMap<(u8, u8, u32, u64), Instant>>,
     encoder: Mutex<Encoder>,
+    /// MAVLink signing keys (SE-03). Every frame to an aircraft with an active key is signed.
+    signer: Option<Arc<skywin_signing::Signer>>,
     /// TIMESYNC requests we sent: ts1 -> (link index, sent at).
     timesync: Mutex<HashMap<i64, (usize, Instant)>>,
     epoch: Instant,
@@ -148,6 +153,7 @@ impl LinkManager {
         configs: Vec<LinkConfig>,
         timings: LinkTimings,
         maintenance: bool,
+        signer: Option<Arc<skywin_signing::Signer>>,
     ) -> (Self, mpsc::UnboundedReceiver<Inbound>) {
         let (inbound, rx) = mpsc::unbounded_channel();
         let mut links = Vec::new();
@@ -171,6 +177,7 @@ impl LinkManager {
             maintenance,
             recent: Mutex::new(HashMap::new()),
             encoder: Mutex::new(Encoder::gcs()),
+            signer,
             timesync: Mutex::new(HashMap::new()),
             epoch: Instant::now(),
         });
@@ -187,8 +194,24 @@ impl LinkManager {
         let bytes = self.inner.encoder.lock().unwrap().encode(msg);
         let (idx, addr) = self.inner.best_link(system_id, Instant::now())?;
         let link = &self.inner.links[idx];
-        link.send(addr, bytes);
+        link.send(addr, self.inner.signed(system_id, idx, bytes));
         Some(link.cfg.name.clone())
+    }
+
+    /// Send a frame signed with a given key instead of the aircraft's active key: only for the
+    /// SETUP_SIGNING that loads a first key onto an aircraft that holds none.
+    pub fn send_signed_with(&self, system_id: u8, msg: &MavMessage, key: &skywin_signing::frame::Key) -> Option<String> {
+        let bytes = self.inner.encoder.lock().unwrap().encode(msg);
+        let (idx, addr) = self.inner.best_link(system_id, Instant::now())?;
+        let signed = skywin_signing::frame::sign(&bytes, key, link_id(idx), skywin_signing::frame::timestamp_now())?;
+        let link = &self.inner.links[idx];
+        link.send(addr, signed);
+        Some(link.cfg.name.clone())
+    }
+
+    /// The signing keys, when the station signs.
+    pub fn signer(&self) -> Option<&Arc<skywin_signing::Signer>> {
+        self.inner.signer.as_ref()
     }
 
     /// The link currently used to reach an aircraft.
@@ -214,7 +237,22 @@ impl LinkManager {
     }
 }
 
+/// The MAVLink signature link id of a link: its position in the config.
+fn link_id(idx: usize) -> u8 {
+    idx.min(255) as u8
+}
+
 impl Inner {
+    /// `bytes` as they must go to `system_id` over link `idx`: signed when the aircraft has an
+    /// active key.
+    fn signed(&self, system_id: u8, idx: usize, bytes: Vec<u8>) -> Vec<u8> {
+        self.signer.as_ref().and_then(|s| s.sign_for(system_id, link_id(idx), &bytes)).unwrap_or(bytes)
+    }
+
+    fn has_active_key(&self, system_id: u8) -> bool {
+        self.signer.as_ref().is_some_and(|s| s.with_store(|k| k.active(system_id).is_some()))
+    }
+
     fn status_of(&self, l: &Link, now: Instant) -> LinkStatus {
         let s = l.stats.lock().unwrap();
         let age = s.last_rx_age(now);
@@ -293,7 +331,7 @@ impl Inner {
 
         match &frame.msg {
             Some(MavMessage::TIMESYNC(t)) => {
-                self.on_timesync(idx, t, from);
+                self.on_timesync(idx, frame.system_id, t, from);
                 return;
             }
             Some(MavMessage::RADIO_STATUS(r)) => link.stats.lock().unwrap().rssi = Some(r.rssi),
@@ -317,7 +355,8 @@ impl Inner {
                 }
             recent.insert(key, now);
         }
-        let _ = self.inbound.send(Inbound { link: link.cfg.name.clone(), frame, at: now });
+        let promoted = self.signer.as_ref().and_then(|s| s.observe(frame.system_id, frame.component_id, &frame.raw, now));
+        let _ = self.inbound.send(Inbound { link: link.cfg.name.clone(), frame, at: now, promoted });
     }
 
     fn handle_external(&self, link: &Link, frame: Frame, from: Option<SocketAddr>, now: Instant) {
@@ -342,7 +381,8 @@ impl Inner {
         };
         for sys in systems {
             if let Some((i, addr)) = self.best_link(sys, now) {
-                self.links[i].send(addr, frame.raw.clone());
+                // Re-signed for the aircraft: QGroundControl does not hold its key.
+                self.links[i].send(addr, self.signed(sys, i, frame.raw.clone()));
             }
         }
     }
@@ -363,12 +403,12 @@ impl Inner {
         self.epoch.elapsed().as_nanos() as i64 + 1
     }
 
-    fn on_timesync(&self, idx: usize, t: &TIMESYNC_DATA, from: Option<SocketAddr>) {
+    fn on_timesync(&self, idx: usize, system_id: u8, t: &TIMESYNC_DATA, from: Option<SocketAddr>) {
         if t.tc1 == 0 {
             // The aircraft asks for our time: answer on the same link.
             let reply = MavMessage::TIMESYNC(TIMESYNC_DATA { tc1: self.now_ns(), ts1: t.ts1 });
             let bytes = self.encoder.lock().unwrap().encode(&reply);
-            self.links[idx].send(from, bytes);
+            self.links[idx].send(from, self.signed(system_id, idx, bytes));
         } else if let Some((sent_idx, at)) = self.timesync.lock().unwrap().remove(&t.ts1) {
             self.links[sent_idx].stats.lock().unwrap().on_rtt(at.elapsed());
         }
@@ -398,10 +438,23 @@ impl Inner {
                 .lock()
                 .unwrap()
                 .encode(&MavMessage::TIMESYNC(TIMESYNC_DATA { tc1: 0, ts1 }));
-            let addrs = l.peer_addrs();
-            let targets: Vec<Option<SocketAddr>> =
-                if addrs.is_empty() { vec![None] } else { addrs.into_iter().map(Some).collect() };
-            for a in targets {
+            // An aircraft enforcing signing ignores an unsigned heartbeat and would declare the
+            // ground station lost, so each aircraft with a key gets its own signed copy. An
+            // address with an aircraft without a key (or nothing heard yet) gets the plain one.
+            let peers: Vec<(u8, Option<SocketAddr>)> = l.peers.lock().unwrap().iter().map(|(s, p)| (*s, p.addr)).collect();
+            let mut plain: Vec<Option<SocketAddr>> = Vec::new();
+            for (sys, addr) in &peers {
+                if self.has_active_key(*sys) {
+                    l.send(*addr, self.signed(*sys, i, hb.clone()));
+                    l.send(*addr, self.signed(*sys, i, ts.clone()));
+                } else if !plain.contains(addr) {
+                    plain.push(*addr);
+                }
+            }
+            if peers.is_empty() {
+                plain.push(None);
+            }
+            for a in plain {
                 l.send(a, hb.clone());
                 l.send(a, ts.clone());
             }

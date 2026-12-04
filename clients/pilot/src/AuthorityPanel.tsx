@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 import type { AircraftState, AuthorityAction, SessionInfo } from "@skywin/shared";
-import { Icon } from "@skywin/shared";
+import { t, Icon } from "@skywin/shared";
 import { airborne } from "./commands";
 
 export function AuthorityPanel({
@@ -24,96 +24,94 @@ export function AuthorityPanel({
   const flyer = session.roles.includes("pilot") || session.roles.includes("commander");
   const commander = session.roles.includes("commander");
   const inAir = airborne(a);
-  const t = h?.transfer ?? null;
+  const tr = h?.transfer ?? null;
   // Is the pending transfer waiting on this station?
-  const forMe = !!t && ((t.kind === "request" && mine) || (t.kind === "offer" && t.to_station === session.station));
-  const fromMe = !!t && t.from_station === session.station && t.from_user === session.username;
-  const secs = t ? Math.ceil(t.expires_in_ms / 1000) : 0;
+  const forMe = !!tr && ((tr.kind === "request" && mine) || (tr.kind === "offer" && tr.to_station === session.station));
+  const fromMe = !!tr && tr.from_station === session.station && tr.from_user === session.username;
+  const secs = tr ? Math.ceil(tr.expires_in_ms / 1000) : 0;
 
   return (
-    <section className="rail-section authority-block" aria-label="Command authority">
+    <section className="rail-section authority-block" aria-label={t("Command authority")}>
       <div className="authority">
         <Icon name={mine ? "lock" : "unlock"} size={20} className={mine ? "t-ok" : "dim"} />
         <div className="authority-text">
           {mine ? (
             <>
-              <strong>You fly {a.name}</strong>
-              <span>Other stations can watch but not command.</span>
+              <strong>{t("You fly {aircraft}", { aircraft: a.name })}</strong>
+              <span>{t("Other stations can watch but not command.")}</span>
             </>
           ) : h ? (
             <>
-              <strong>
-                {h.username} flies {a.name}
-              </strong>
+              <strong>{t("{user} flies {aircraft}", { user: h.username, aircraft: a.name })}</strong>
               <span>
-                From station {h.station}
-                {h.disconnected && ", reconnecting"}
+                {t("From station {station}", { station: h.station })}
+                {h.disconnected && `, ${t("reconnecting")}`}
               </span>
             </>
           ) : (
             <>
-              <strong>Nobody flies {a.name}</strong>
-              <span>{flyer ? "Take command to control it." : "You can watch this flight."}</span>
+              <strong>{t("Nobody flies {aircraft}", { aircraft: a.name })}</strong>
+              <span>{flyer ? t("Take command to control it.") : t("You can watch this flight.")}</span>
             </>
           )}
         </div>
         {flyer && !h && (
           <button className="btn primary" disabled={busy} onClick={() => onAuthority({ kind: "claim" })}>
-            Take command
+            {t("Take command")}
           </button>
         )}
-        {flyer && h && !mine && !t && (
+        {flyer && h && !mine && !tr && (
           <button className="btn" disabled={busy} onClick={() => onAuthority({ kind: "request" })}>
-            Request command
+            {t("Request command")}
           </button>
         )}
       </div>
 
-      {forMe && t && (
+      {forMe && tr && (
         <div className="transfer" role="alert">
           <p>
-            {t.kind === "request" ? (
+            {tr.kind === "request" ? (
               <>
-                <strong>{t.from_user}</strong> at {t.from_station} asks to fly {a.name}.
+                {t("{user} at {station} asks to fly {aircraft}.", { user: tr.from_user, station: tr.from_station, aircraft: a.name })}
               </>
             ) : (
               <>
-                <strong>{t.from_user}</strong> at {t.from_station} offers you command of {a.name}.
+                {t("{user} at {station} offers you command of {aircraft}.", { user: tr.from_user, station: tr.from_station, aircraft: a.name })}
               </>
             )}{" "}
             <span className="dim num">{secs} s</span>
           </p>
           <div className="row-buttons">
             <button className="btn primary small" disabled={busy} onClick={() => onAuthority({ kind: "accept" })}>
-              {t.kind === "request" ? `Hand over to ${t.from_station}` : "Take command"}
+              {tr.kind === "request" ? t("Hand over to {station}", { station: tr.from_station }) : t("Take command")}
             </button>
             <button className="btn small" disabled={busy} onClick={() => onAuthority({ kind: "decline" })}>
-              Decline
+              {t("Decline")}
             </button>
           </div>
         </div>
       )}
-      {fromMe && t && (
+      {fromMe && tr && (
         <div className="transfer waiting" role="status">
           <p>
-            {t.kind === "request" ? `Waiting for ${h?.station} to answer your request.` : `Waiting for ${t.to_station} to accept.`}{" "}
+            {tr.kind === "request" ? t("Waiting for {station} to answer your request.", { station: h?.station ?? "?" }) : t("Waiting for {station} to accept.", { station: tr.to_station ?? "?" })}{" "}
             <span className="dim num">{secs} s</span>
           </p>
           <button className="btn small" disabled={busy} onClick={() => onAuthority({ kind: "decline" })}>
-            Withdraw
+            {t("Withdraw")}
           </button>
         </div>
       )}
 
-      {mine && !t && (
+      {mine && !tr && (
         <div className="row-buttons">
           {handTo === null ? (
             <button className="btn small" disabled={busy} onClick={() => setHandTo("")}>
-              Hand over…
+              {t("Hand over…")}
             </button>
           ) : (
             <span className="handover">
-              <input value={handTo} onChange={(e) => setHandTo(e.target.value)} placeholder="Station name" aria-label="Station to hand command to" autoFocus />
+              <input value={handTo} onChange={(e) => setHandTo(e.target.value)} placeholder={t("Station name")} aria-label={t("Station to hand command to")} autoFocus />
               <button
                 className="btn small primary"
                 disabled={busy || handTo.trim().length === 0}
@@ -122,27 +120,27 @@ export function AuthorityPanel({
                   setHandTo(null);
                 }}
               >
-                Offer
+                {t("Offer")}
               </button>
               <button className="btn small ghost" onClick={() => setHandTo(null)}>
-                Cancel
+                {t("Cancel")}
               </button>
             </span>
           )}
           <button
             className="btn small"
             disabled={busy || inAir}
-            title={inAir ? "Release only on the ground, disarmed; in the air, hand over instead" : undefined}
+            title={inAir ? t("Release only on the ground, disarmed; in the air, hand over instead") : undefined}
             onClick={() => onAuthority({ kind: "release" })}
           >
-            Release
+            {t("Release")}
           </button>
         </div>
       )}
       {commander && h && !mine && (
         <div className="row-buttons">
           <button className="btn small danger" disabled={busy} onClick={() => onAuthority({ kind: "take_over" })}>
-            Take over now
+            {t("Take over now")}
           </button>
         </div>
       )}

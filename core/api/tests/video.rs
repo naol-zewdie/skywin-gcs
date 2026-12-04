@@ -33,7 +33,7 @@ async fn confirm(c: &mut Client, req: Value) -> Value {
 async fn video_footprint_geolocation_and_recording() {
     let (link, vport) = (free_udp_port(), free_udp_port());
     let mut cfg = config("video", vec![("radio", LinkRole::Primary, link)]);
-    cfg.video = Some(VideoConfig {
+    cfg.video = vec![VideoConfig {
         listen: format!("127.0.0.1:{vport}"),
         aircraft: 1,
         hfov_deg: 48.0,
@@ -41,7 +41,7 @@ async fn video_footprint_geolocation_and_recording() {
         record: true,
         terrain: Some(TerrainConfig::Flat { elevation_m: HOME_ALT, sigma_m: 2.0 }),
         webrtc_ips: vec![],
-    });
+    }];
     let data_dir = cfg.data_dir.clone();
     let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
     let sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
@@ -148,7 +148,7 @@ async fn video_footprint_geolocation_and_recording() {
 async fn live_view_over_webrtc() {
     let (link, vport) = (free_udp_port(), free_udp_port());
     let mut cfg = config("live", vec![("radio", LinkRole::Primary, link)]);
-    cfg.video = Some(VideoConfig {
+    cfg.video = vec![VideoConfig {
         listen: format!("127.0.0.1:{vport}"),
         aircraft: 1,
         hfov_deg: 48.0,
@@ -156,7 +156,7 @@ async fn live_view_over_webrtc() {
         record: false,
         terrain: None,
         webrtc_ips: vec!["127.0.0.1".parse().unwrap()],
-    });
+    }];
     let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
     let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
         links: vec![format!("127.0.0.1:{link}")],
@@ -198,7 +198,7 @@ async fn live_view_over_webrtc() {
 async fn bookmarks_and_replay_export() {
     let (link, vport) = (free_udp_port(), free_udp_port());
     let mut cfg = config("export", vec![("radio", LinkRole::Primary, link)]);
-    cfg.video = Some(VideoConfig {
+    cfg.video = vec![VideoConfig {
         listen: format!("127.0.0.1:{vport}"),
         aircraft: 1,
         hfov_deg: 48.0,
@@ -206,7 +206,7 @@ async fn bookmarks_and_replay_export() {
         record: true,
         terrain: Some(TerrainConfig::Flat { elevation_m: HOME_ALT, sigma_m: 2.0 }),
         webrtc_ips: vec![],
-    });
+    }];
     let data_dir = cfg.data_dir.clone();
     let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
     let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
@@ -314,7 +314,7 @@ async fn elevation_tiles_place_the_frame_centre() {
 
     // No tiles yet: the core refuses to start rather than run without its elevation model.
     let mut cfg = config("hgt-empty", vec![("radio", LinkRole::Primary, free_udp_port())]);
-    cfg.video = Some(video_cfg(free_udp_port(), &tiles));
+    cfg.video = vec![video_cfg(free_udp_port(), &tiles)];
     let err = skywin_core::start(cfg, users()).await.err().expect("no tiles must stop the core");
     assert!(format!("{err:#}").contains("no .hgt tiles"), "{err:#}");
 
@@ -323,7 +323,7 @@ async fn elevation_tiles_place_the_frame_centre() {
     std::fs::write(tiles.join("N08E038.hgt"), sample.repeat(1201 * 1201)).unwrap();
     let (link, vport) = (free_udp_port(), free_udp_port());
     let mut cfg = config("hgt", vec![("radio", LinkRole::Primary, link)]);
-    cfg.video = Some(video_cfg(vport, &tiles));
+    cfg.video = vec![video_cfg(vport, &tiles)];
     let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
     let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
         links: vec![format!("127.0.0.1:{link}")],
@@ -369,7 +369,7 @@ async fn a_lossy_viewer_gets_key_frames_only() {
     use std::time::{Duration, Instant};
     let (link, vport) = (free_udp_port(), free_udp_port());
     let mut cfg = config("lossy", vec![("radio", LinkRole::Primary, link)]);
-    cfg.video = Some(VideoConfig {
+    cfg.video = vec![VideoConfig {
         listen: format!("127.0.0.1:{vport}"),
         aircraft: 1,
         hfov_deg: 48.0,
@@ -377,7 +377,7 @@ async fn a_lossy_viewer_gets_key_frames_only() {
         record: false,
         terrain: None,
         webrtc_ips: vec!["127.0.0.1".parse().unwrap()],
-    });
+    }];
     let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
     let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {
         links: vec![format!("127.0.0.1:{link}")],
@@ -430,4 +430,73 @@ async fn a_lossy_viewer_gets_key_frames_only() {
     viewer.collect(usize::MAX, Duration::from_secs(3)).await;
     let full = &viewer.frames[n1..];
     assert!(full.len() >= 30 && full.iter().any(|f| !idr(f)), "{} frames in 3 s after recovery", full.len());
+}
+
+/// Two aircraft, each with its own payload on its own port: each aircraft shows its own
+/// video and KLV, geolocation answers per aircraft, and a record records only its own
+/// aircraft's payload.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_payloads_on_two_aircraft() {
+    let (link, vport1, vport2) = (free_udp_port(), free_udp_port(), free_udp_port());
+    let mut cfg = config("video-two", vec![("radio", LinkRole::Primary, link)]);
+    let payload = |aircraft: u8, port: u16| VideoConfig {
+        listen: format!("127.0.0.1:{port}"),
+        aircraft,
+        hfov_deg: 48.0,
+        vfov_deg: 27.0,
+        record: true,
+        terrain: Some(TerrainConfig::Flat { elevation_m: HOME_ALT, sigma_m: 2.0 }),
+        webrtc_ips: vec![],
+    };
+    cfg.video = vec![payload(1, vport1), payload(2, vport2)];
+    let data_dir = cfg.data_dir.clone();
+    let core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
+    let mut sims = Vec::new();
+    for (id, port) in [(1u8, vport1), (2, vport2)] {
+        sims.push(
+            skywin_px4sim::spawn(skywin_px4sim::SimConfig {
+                system_id: id,
+                links: vec![format!("127.0.0.1:{link}")],
+                video: Some(skywin_px4sim::video::SimVideo { target: format!("127.0.0.1:{port}"), ..Default::default() }),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+    }
+
+    let mut lead = Client::login(core.addr, "lead", "lead-1").await;
+    let of = |c: &Client, id: u64| -> Value {
+        c.snapshot["aircraft"].as_array().and_then(|l| l.iter().find(|a| a["system_id"] == id).cloned()).unwrap_or(Value::Null)
+    };
+    lead.wait_for("both aircraft with their own KLV", 10, |c| {
+        [1, 2].iter().all(|&id| {
+            let v = &of(c, id)["video"];
+            v["freshness"]["stale"] == false && v["klv"] == true && v["readout"]["platform"] == format!("SIM-{id}")
+        })
+    })
+    .await;
+
+    for id in [1, 2] {
+        let r = lead.request(json!({"type": "geolocate", "aircraft": id, "u": 0.5, "v": 0.5})).await;
+        // Each aircraft's own pose answers; on the ground its camera may look too flat to give a point.
+        assert!(r["status"] == "geolocated" || r["code"] == "near_horizon" || r["code"] == "no_intersection", "aircraft {id}: {r}");
+    }
+    assert_eq!(lead.request(json!({"type": "geolocate", "aircraft": 3, "u": 0.5, "v": 0.5})).await["code"], "no_video");
+
+    // A record of aircraft 2 records aircraft 2's payload only.
+    let r = lead.request(json!({"type": "start_procedure", "aircraft": 2, "procedure": "standard", "mission_id": null})).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    lead.wait_for("aircraft 2 recording", 3, |c| of(c, 2)["video"]["recording"] == true).await;
+    assert_eq!(of(&lead, 1)["video"]["recording"], false, "aircraft 1 has no record open");
+    let record = of(&lead, 2)["run"]["record_id"].as_str().unwrap().to_string();
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let r = confirm(&mut lead, json!({"type": "close_record", "aircraft": 2, "outcome": "aborted", "reason": "two payloads test"})).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    lead.wait_for("recording stopped", 3, |c| of(c, 2)["video"]["recording"] == false).await;
+    let index = std::fs::read_to_string(data_dir.join("records").join(format!("{record}-video.index.jsonl"))).unwrap();
+    assert!(index.contains("SIM-2") && !index.contains("SIM-1"), "the record holds aircraft 2's KLV only");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(data_dir.join("records").join(format!("{record}-video.export.json"))).unwrap()).unwrap();
+    assert_eq!(manifest["aircraft"], 2, "{manifest}");
+    drop(sims);
 }

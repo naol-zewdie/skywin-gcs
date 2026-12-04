@@ -342,6 +342,40 @@ impl AlertEngine {
                 });
             }
         }
+
+        // MAVLink signing (SE-03), when this station signs.
+        if let Some(sg) = &a.signing {
+            let counts = Some(format!("last 10 s: {} valid, {} failed, {} unsigned", sg.valid, sg.invalid, sg.unsigned));
+            if sg.invalid > 0 && (sg.key_id.is_some() || sg.pending_key_id.is_some()) {
+                out.push(cond(
+                    "signing_mismatch",
+                    if airborne { 1 } else { 2 },
+                    format!("{n}: messages fail the signature check"),
+                    if airborne {
+                        "The aircraft may hold another key or someone replays its messages: it may ignore this station. PX4's failsafes act on their own; keep QGroundControl ready."
+                    } else {
+                        "The aircraft may hold another key: it may ignore this station's commands. Do not take off; check its key on the Keys page."
+                    },
+                    counts,
+                ));
+            } else if sg.key_id.is_some() && sg.valid == 0 && sg.unsigned > 0 {
+                out.push(cond(
+                    "signing_off",
+                    3,
+                    format!("{n} does not sign its messages"),
+                    "Signing is not active on the aircraft (MAV_SIGN_CFG 0, or the key was not loaded): anyone on its radio channel can command it. Load the key and turn signing on.",
+                    counts,
+                ));
+            } else if sg.key_id.is_none() && sg.pending_key_id.is_none() {
+                out.push(cond(
+                    "signing_no_key",
+                    3,
+                    format!("{n}: no signing key"),
+                    "This station sends to it unsigned. An admin generates and loads a key on the Keys page.",
+                    None,
+                ));
+            }
+        }
     }
 
     pub fn acknowledge(&mut self, id: u32, by: &str) -> bool {
@@ -422,6 +456,36 @@ mod tests {
             battery_pct: Some(pct),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn signing_problems_raise_alerts() {
+        use skywin_proto::api::{LandedState, SigningState};
+        let with = |s: SigningState, airborne: bool| AircraftState {
+            signing: Some(s),
+            armed: Some(airborne),
+            landed: Some(if airborne { LandedState::InAir } else { LandedState::OnGround }),
+            ..aircraft(80.0)
+        };
+        let key = || Some("0011223344556677".to_string());
+        let alerts = |a: AircraftState| {
+            let mut e = AlertEngine::new(AlertConfig::default());
+            e.evaluate(0, &[a], &[]);
+            e.alerts().into_iter().map(|a| (a.key, a.level)).collect::<Vec<_>>()
+        };
+        // All well: signed frames with the active key.
+        assert!(alerts(with(SigningState { key_id: key(), valid: 40, ..Default::default() }, true)).is_empty());
+        // Frames that fail: warning on the ground, critical in the air.
+        assert_eq!(alerts(with(SigningState { key_id: key(), valid: 30, invalid: 2, ..Default::default() }, false)), [("signing_mismatch:1".into(), 2)]);
+        assert_eq!(alerts(with(SigningState { key_id: key(), invalid: 5, ..Default::default() }, true)), [("signing_mismatch:1".into(), 1)]);
+        // The aircraft does not sign although this station holds its key.
+        assert_eq!(alerts(with(SigningState { key_id: key(), unsigned: 40, ..Default::default() }, false)), [("signing_off:1".into(), 3)]);
+        // No key at all.
+        assert_eq!(alerts(with(SigningState { unsigned: 40, ..Default::default() }, false)), [("signing_no_key:1".into(), 3)]);
+        // A key waiting to be loaded while the aircraft still sends unsigned: nothing to fix yet.
+        assert!(alerts(with(SigningState { pending_key_id: key(), unsigned: 40, ..Default::default() }, false)).is_empty());
+        // A station without signing raises nothing.
+        assert!(alerts(aircraft(80.0)).is_empty());
     }
 
     #[test]

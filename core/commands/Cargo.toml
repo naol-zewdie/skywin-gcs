@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 skywin-proto.workspace = true
 skywin-links.workspace = true
+skywin-signing.workspace = true
 skywin-vehicle.workspace = true
 skywin-recorder.workspace = true
 serde.workspace = true

@@ -2,6 +2,7 @@
 // A profile is a layout, not a permission: the core still checks every request by role.
 
 import type { Role } from "@skywin/shared";
+import { tk } from "@skywin/shared";
 
 export type Profile = "pilot" | "payload" | "commander" | "viewer";
 
@@ -17,10 +18,10 @@ export interface ProfileInfo {
 }
 
 export const PROFILES: Record<Profile, ProfileInfo> = {
-  pilot: { label: "Pilot", title: "Pilot station", verb: "fly aircraft", hint: "Flight controls, checklists and mission planning.", needs: "pilot", maxRateHz: null },
-  payload: { label: "Payload", title: "Payload station", verb: "run the camera", hint: "Camera and gimbal control, points of interest.", needs: "payload", maxRateHz: null },
-  commander: { label: "Commander", title: "Commander station", verb: "oversee every aircraft", hint: "All aircraft, authority handovers and take-over.", needs: "commander", maxRateHz: null },
-  viewer: { label: "Viewer", title: "Viewer station", verb: "watch flights", hint: "Read-only, 2 updates a second for remote links.", needs: null, maxRateHz: 2 },
+  pilot: { label: tk("Pilot"), title: tk("Pilot station"), verb: tk("fly aircraft"), hint: tk("Flight controls, checklists and mission planning."), needs: "pilot", maxRateHz: null },
+  payload: { label: tk("Payload"), title: tk("Payload station"), verb: tk("run the camera"), hint: tk("Camera and gimbal control, points of interest."), needs: "payload", maxRateHz: null },
+  commander: { label: tk("Commander"), title: tk("Commander station"), verb: tk("oversee every aircraft"), hint: tk("All aircraft, authority handovers and take-over."), needs: "commander", maxRateHz: null },
+  viewer: { label: tk("Viewer"), title: tk("Viewer station"), verb: tk("watch flights"), hint: tk("Read-only, 2 updates a second for remote links."), needs: null, maxRateHz: 2 },
 };
 
 const KEY = "skywin.profile";

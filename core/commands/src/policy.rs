@@ -1,7 +1,7 @@
 //! Permission matrix (section 2) and confirmation tiers (UI-03), both enforced here in the core.
 
 use serde::Deserialize;
-use skywin_proto::api::{AuthorityAction, FlightCommand, Role};
+use skywin_proto::api::{AuthorityAction, FlightCommand, Role, SigningAction};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -17,6 +17,8 @@ pub enum Action {
     Payload,
     TakeOver,
     AckAlert,
+    /// MAVLink signing keys: generate, rotate, load onto aircraft (SE-03).
+    ManageKeys,
 }
 
 /// Permission matrix. Roles add up; admins and observers never fly.
@@ -26,6 +28,7 @@ pub fn allowed(roles: &[Role], action: Action) -> bool {
         Action::TakeOver => *r == Role::Commander,
         Action::Payload => matches!(r, Role::Payload | Role::Commander),
         Action::AckAlert => matches!(r, Role::Pilot | Role::Payload | Role::Commander),
+        Action::ManageKeys => *r == Role::Admin,
     })
 }
 
@@ -38,6 +41,7 @@ pub fn action_for(cmd: &FlightCommand) -> Action {
 pub struct Tiers {
     commands: HashMap<String, u8>,
     authority: HashMap<String, u8>,
+    signing: HashMap<String, u8>,
     pub confirm_timeout_ms: u64,
     pub hold_ms: u64,
 }
@@ -46,6 +50,8 @@ pub struct Tiers {
 struct TiersFile {
     commands: HashMap<String, u8>,
     authority: HashMap<String, u8>,
+    #[serde(default)]
+    signing: HashMap<String, u8>,
     #[serde(default = "default_timeout")]
     confirm_timeout_ms: u64,
     #[serde(default = "default_hold")]
@@ -60,8 +66,10 @@ pub const COMMAND_NAMES: &[&str] = &[
     "force_disarm", "flight_termination",
 ];
 pub const AUTHORITY_NAMES: &[&str] = &["claim", "release", "take_over", "request", "offer", "accept", "decline", "claim_payload", "release_payload"];
-/// These can never be configured below tier 3.
-const ALWAYS_TIER3: &[&str] = &["force_disarm", "flight_termination", "take_over"];
+pub const SIGNING_NAMES: &[&str] = &["load_key", "confirm_key_loaded"];
+/// These can never be configured below tier 3. A wrong signing key locks every station
+/// without it out of the aircraft, so key actions are dangerous too.
+const ALWAYS_TIER3: &[&str] = &["force_disarm", "flight_termination", "take_over", "load_key", "confirm_key_loaded"];
 
 pub fn authority_name(a: &AuthorityAction) -> &'static str {
     match a {
@@ -85,7 +93,7 @@ impl Tiers {
 
     pub fn parse(text: &str) -> Result<Self, String> {
         let f: TiersFile = serde_yaml::from_str(text).map_err(|e| format!("tiers.yaml: {e}"))?;
-        for (table, names) in [(&f.commands, COMMAND_NAMES), (&f.authority, AUTHORITY_NAMES)] {
+        for (table, names) in [(&f.commands, COMMAND_NAMES), (&f.authority, AUTHORITY_NAMES), (&f.signing, SIGNING_NAMES)] {
             for n in names.iter() {
                 match table.get(*n) {
                     None => return Err(format!("tiers.yaml: no tier for '{n}'")),
@@ -103,6 +111,7 @@ impl Tiers {
         Ok(Self {
             commands: f.commands,
             authority: f.authority,
+            signing: f.signing,
             confirm_timeout_ms: f.confirm_timeout_ms,
             hold_ms: f.tier3_hold_ms,
         })
@@ -114,6 +123,10 @@ impl Tiers {
 
     pub fn authority(&self, a: &AuthorityAction) -> u8 {
         *self.authority.get(authority_name(a)).unwrap_or(&3)
+    }
+
+    pub fn signing(&self, a: &SigningAction) -> u8 {
+        *self.signing.get(a.name()).unwrap_or(&3)
     }
 }
 
@@ -132,6 +145,23 @@ mod tests {
         assert_eq!(t.command(&FlightCommand::FlightTermination), 3);
         assert_eq!(t.authority(&AuthorityAction::Release), 1);
         assert_eq!(t.authority(&AuthorityAction::TakeOver), 3);
+    }
+
+    #[test]
+    fn signing_actions_are_admin_only_and_tier_3() {
+        let t = Tiers::parse(DEFAULT).unwrap();
+        assert_eq!(t.signing(&SigningAction::LoadKey), 3);
+        assert_eq!(t.signing(&SigningAction::ConfirmKeyLoaded), 3);
+        let lowered = DEFAULT.replace("load_key: 3", "load_key: 2");
+        assert!(Tiers::parse(&lowered).unwrap_err().contains("must be tier 3"));
+        let missing = DEFAULT.replace("  confirm_key_loaded: 3
+", "");
+        assert!(Tiers::parse(&missing).unwrap_err().contains("no tier for 'confirm_key_loaded'"));
+        for r in [Role::Pilot, Role::Payload, Role::Commander, Role::Observer] {
+            assert!(!allowed(&[r], Action::ManageKeys), "{r:?}");
+        }
+        assert!(allowed(&[Role::Admin], Action::ManageKeys));
+        assert!(!allowed(&[Role::Admin], Action::Fly), "admins still never fly");
     }
 
     #[test]

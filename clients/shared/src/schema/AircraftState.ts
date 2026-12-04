@@ -8,6 +8,7 @@ import type { LandedState } from "./LandedState";
 import type { MissionStatus } from "./MissionStatus";
 import type { RunState } from "./RunState";
 import type { SensorHealth } from "./SensorHealth";
+import type { SigningState } from "./SigningState";
 import type { VideoState } from "./VideoState";
 import type { WhatNext } from "./WhatNext";
 
@@ -20,6 +21,10 @@ active_link: string | null, authority: AuthorityHolder | null,
  * Camera and gimbal authority (usually the payload station).
  */
 payload_authority: AuthorityHolder | null, gimbal: GimbalState | null, 
+/**
+ * MAVLink signing (SE-03), when the station signs. `null` when signing is not configured.
+ */
+signing: SigningState | null, 
 /**
  * Video from this aircraft's payload, when the station receives it (`video:` config).
  */

@@ -3,38 +3,40 @@
 // authority controls below the list.
 
 import type { AircraftState } from "@skywin/shared";
-import { Icon, distance, modeLabel, num } from "@skywin/shared";
+import { t, tk, Icon, altitude, distance, modeLabel, num } from "@skywin/shared";
+
+const OUTCOME: Record<string, string> = { completed: tk("Completed"), partial: tk("Partial"), aborted: tk("Aborted") };
 
 function runText(a: AircraftState): string | null {
   const r = a.run;
   if (!r) return null;
-  if (r.closed) return `Record closed${r.outcome ? `: ${r.outcome.replace(/_/g, " ")}` : ""}`;
+  if (r.closed) return r.outcome ? t("Record closed: {outcome}", { outcome: t(OUTCOME[r.outcome] ?? r.outcome) }) : t("Record closed");
   const phase = r.phases.find((p) => !p.complete);
-  return phase ? `Checklist: ${phase.name}` : "Checklist complete";
+  return phase ? t("Checklist: {phase}", { phase: phase.name }) : t("Checklist complete");
 }
 
 function holderText(h: AircraftState["authority"]): string {
-  if (!h) return "nobody";
-  return `${h.username} @ ${h.station}${h.disconnected ? " (reconnecting)" : ""}`;
+  if (!h) return t("nobody");
+  return `${h.username} @ ${h.station}${h.disconnected ? ` (${t("reconnecting")})` : ""}`;
 }
 
 export function Overview({ aircraft, selected, onSelect }: { aircraft: AircraftState[]; selected: number | null; onSelect: (id: number) => void }) {
   if (aircraft.length === 0) {
     return (
       <section className="rail-section rail-empty">
-        <h3>No aircraft yet</h3>
-        <p>Aircraft appear here as soon as their autopilot heartbeat arrives.</p>
+        <h3>{t("No aircraft yet")}</h3>
+        <p>{t("Aircraft appear here as soon as their autopilot heartbeat arrives.")}</p>
       </section>
     );
   }
   return (
-    <section className="rail-section overview" aria-label="All aircraft">
+    <section className="rail-section overview" aria-label={t("All aircraft")}>
       <h3>
         Aircraft <span className="count">{aircraft.length}</span>
       </h3>
       <ul className="ov-list">
         {aircraft.map((a) => {
-          const t = a.authority?.transfer;
+          const tr = a.authority?.transfer;
           const prog = a.mission?.progress;
           const run = runText(a);
           return (
@@ -43,13 +45,13 @@ export function Overview({ aircraft, selected, onSelect }: { aircraft: AircraftS
                 <span className="ov-head">
                   <span className={`link-dot ${a.connected ? "up" : "down"}`} aria-hidden="true" />
                   <strong>{a.name}</strong>
-                  <span className="ov-mode">{a.connected ? modeLabel(a.mode) : "Link lost"}</span>
-                  {a.armed && <span className="tag tag-ok">Armed</span>}
+                  <span className="ov-mode">{a.connected ? modeLabel(a.mode) : t("Link lost")}</span>
+                  {a.armed && <span className="tag tag-ok">{t("Armed")}</span>}
                 </span>
                 <span className={`ov-nums num ${a.position.stale ? "stale" : ""}`}>
-                  <span>{num(a.alt_rel_m, 0, " m")}</span>
+                  <span>{altitude(a.alt_rel_m, 0)}</span>
                   <span>{num(a.battery_pct, 0, "%")}</span>
-                  <span>{distance(a.distance_home_m)} from home</span>
+                  <span>{t("{distance} from home", { distance: distance(a.distance_home_m) })}</span>
                 </span>
                 <span className="ov-auth">
                   <Icon name="lock" size={14} /> Flight: {holderText(a.authority)}
@@ -57,10 +59,10 @@ export function Overview({ aircraft, selected, onSelect }: { aircraft: AircraftS
                 <span className="ov-auth">
                   <Icon name="camera" size={14} /> Camera: {holderText(a.payload_authority)}
                 </span>
-                {t && (
+                {tr && (
                   <span className="ov-transfer">
-                    {t.kind === "request" ? `${t.from_station} requests command` : `${t.from_station} offers command to ${t.to_station}`} ·{" "}
-                    {Math.ceil(t.expires_in_ms / 1000)} s
+                    {tr.kind === "request" ? t("{station} requests command", { station: tr.from_station }) : t("{from} offers command to {to}", { from: tr.from_station, to: tr.to_station ?? "?" })} ·{" "}
+                    {Math.ceil(tr.expires_in_ms / 1000)} s
                   </span>
                 )}
                 {prog && (

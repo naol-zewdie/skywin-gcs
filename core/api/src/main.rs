@@ -29,6 +29,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: AuditCmd,
     },
+    /// Install a signed update, roll back, or show the installed versions (SE-05). Run by an
+    /// admin with the core stopped.
+    Update {
+        #[command(subcommand)]
+        cmd: UpdateCmd,
+        /// Install root (holding versions/ and state.json). Default: the root this binary
+        /// was installed in.
+        #[arg(long, global = true)]
+        root: Option<PathBuf>,
+    },
     /// TLS certificate tools (SE-04).
     Tls {
         #[command(subcommand)]
@@ -70,6 +80,28 @@ enum UsersCmd {
 }
 
 #[derive(Subcommand)]
+enum UpdateCmd {
+    /// Verify a release package against config/release-keys and install it. The current
+    /// version is kept for rollback.
+    Install {
+        package: PathBuf,
+        /// Who installs it, for the audit log.
+        #[arg(long)]
+        by: String,
+        /// Allow a version older than the installed one.
+        #[arg(long)]
+        allow_older: bool,
+    },
+    /// Make the previous version current again.
+    Rollback {
+        #[arg(long)]
+        by: String,
+    },
+    /// Show the current and previous versions and the install history.
+    Status,
+}
+
+#[derive(Subcommand)]
 enum AuditCmd {
     /// Verify the hash chain of the audit log.
     Verify { path: Option<PathBuf> },
@@ -101,7 +133,14 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Serve => {
-            let cfg = Config::load(&cli.config)?;
+            let mut cfg = Config::load(&cli.config)?;
+            // An installed release serves its own station pages, next to its binary.
+            if cfg.static_dir.is_none()
+                && let Some(web) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("web")))
+                && web.join("index.html").is_file()
+            {
+                cfg.static_dir = Some(web);
+            }
             let users = UserStore::load(&cfg.users_path())?;
             if users.users().is_empty() {
                 tracing::warn!(
@@ -170,6 +209,34 @@ async fn main() -> anyhow::Result<()> {
             let cfg = Config::load(&cli.config)?;
             let Some(t) = cfg.tls else { anyhow::bail!("no tls in {}", cli.config.display()) };
             println!("{}", skywin_core::tls::fingerprint(&t.cert)?);
+        }
+        Cmd::Update { cmd, root } => {
+            let root = match root {
+                Some(r) => r,
+                None => std::env::current_exe()
+                    .ok()
+                    .and_then(|e| skywin_core::update::root_of_exe(&e))
+                    .ok_or_else(|| anyhow::anyhow!("this binary is not in an install root: give --root"))?,
+            };
+            match cmd {
+                UpdateCmd::Install { package, by, allow_older } => {
+                    let cfg = Config::load(&cli.config)?;
+                    let m = skywin_core::update::install(&cfg, &root, &package, &by, allow_older)?;
+                    println!("installed {} (commit {}); the previous version is kept for rollback", m.version, m.commit.as_deref().unwrap_or("—"));
+                }
+                UpdateCmd::Rollback { by } => {
+                    let cfg = Config::load(&cli.config)?;
+                    println!("rolled back to {}", skywin_core::update::rollback(&cfg, &root, &by)?);
+                }
+                UpdateCmd::Status => {
+                    let st = skywin_core::update::status(&root)?;
+                    println!("current:  {}", st.current.as_deref().unwrap_or("—"));
+                    println!("previous: {}", st.previous.as_deref().unwrap_or("—"));
+                    for e in &st.history {
+                        println!("{} {} {}{} by {}", e.utc_ms, e.event, e.version, e.from.as_ref().map(|f| format!(" (from {f})")).unwrap_or_default(), e.by);
+                    }
+                }
+            }
         }
         Cmd::Audit { cmd: AuditCmd::Verify { path } } => {
             let path = match path {

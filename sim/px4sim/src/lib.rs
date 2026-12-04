@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
+pub mod signing;
 pub mod video;
 
 #[derive(Debug, Clone)]
@@ -69,6 +70,8 @@ const NOMINAL_CRUISE: f32 = 8.0;
 pub fn default_params() -> std::collections::BTreeMap<String, (f32, bool)> {
     [
         ("NAV_DLL_ACT", 2.0, true),
+        // MAVLink signing: 0 off, 1 on except over USB, 2 always (see `signing`).
+        ("MAV_SIGN_CFG", 0.0, true),
         ("COM_DL_LOSS_T", 10.0, true),
         ("NAV_RCL_ACT", 2.0, true),
         ("COM_RC_LOSS_T", 0.5, false),
@@ -637,17 +640,42 @@ pub struct SimHandle {
     pub faults: Arc<Mutex<Faults>>,
     pub vehicle: Arc<Mutex<VehicleSim>>,
     pub commands_received: Arc<Mutex<u32>>,
+    pub signing: Arc<Mutex<signing::SimSigning>>,
+    outbox: Arc<Mutex<Vec<MavMessage>>>,
+}
+
+impl SimHandle {
+    /// Change a parameter as a setup tool would, and announce it (PARAM_VALUE).
+    pub fn set_param(&self, name: &str, value: f32) {
+        let mut v = self.vehicle.lock().unwrap();
+        let int = v.params.get(name).is_none_or(|p| p.1);
+        v.params.insert(name.to_string(), (value, int));
+        let (count, idx) = (v.params.len() as u16, v.params.keys().position(|k| k == name).unwrap_or(0) as u16);
+        self.outbox.lock().unwrap().push(param_value(name, value, int, idx, count));
+    }
 }
 
 struct Radio {
     sock: Arc<UdpSocket>,
     target: std::net::SocketAddr,
-    enc: Encoder,
+    enc: Mutex<Encoder>,
+    link_id: u8,
+    signing: Arc<Mutex<signing::SimSigning>>,
+}
+
+impl Radio {
+    /// The encoded frame, signed when the aircraft signs.
+    fn bytes(&self, m: &MavMessage) -> Vec<u8> {
+        let raw = self.enc.lock().unwrap().encode(m);
+        self.signing.lock().unwrap().outgoing(raw, self.link_id)
+    }
 }
 
 /// Start the simulator. It runs until the tokio runtime stops.
 pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
     let mut radios = Vec::new();
+    let signing = Arc::new(Mutex::new(signing::SimSigning::default()));
+    let outbox: Arc<Mutex<Vec<MavMessage>>> = Arc::default();
     let (rx_tx, mut rx) = mpsc::unbounded_channel::<(usize, Vec<u8>)>();
     for (i, t) in cfg.links.iter().enumerate() {
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await?);
@@ -668,7 +696,7 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                 }
             }
         });
-        radios.push(Radio { sock, target, enc: Encoder::new(cfg.system_id, 1) });
+        radios.push(Radio { sock, target, enc: Mutex::new(Encoder::new(cfg.system_id, 1)), link_id: i as u8, signing: signing.clone() });
     }
     let faults = Arc::new(Mutex::new(Faults { link_down: vec![false; radios.len()], ..Default::default() }));
     let vehicle = Arc::new(Mutex::new({
@@ -687,7 +715,13 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
             }
         });
     }
-    let handle = SimHandle { faults: faults.clone(), vehicle: vehicle.clone(), commands_received: commands_received.clone() };
+    let handle = SimHandle {
+        faults: faults.clone(),
+        vehicle: vehicle.clone(),
+        commands_received: commands_received.clone(),
+        signing: signing.clone(),
+        outbox: outbox.clone(),
+    };
 
     tokio::spawn(async move {
         let dt = 0.02f32;
@@ -699,6 +733,8 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
             tick += 1;
             let f = faults.lock().unwrap().clone();
             let up = |i: usize| !f.link_down.get(i).copied().unwrap_or(false);
+            let sign_cfg = vehicle.lock().unwrap().p("MAV_SIGN_CFG");
+            signing.lock().unwrap().cfg = sign_cfg;
 
             // Incoming.
             while let Ok((i, bytes)) = rx.try_recv() {
@@ -706,6 +742,10 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                     continue;
                 }
                 for fr in decode_datagram(&bytes) {
+                    // Unsigned or wrongly signed frames are dropped when signing is enforced.
+                    if !signing.lock().unwrap().accept(&fr, cfg.system_id) {
+                        continue;
+                    }
                     match fr.msg {
                         Some(MavMessage::HEARTBEAT(h)) if h.mavtype == MavType::MAV_TYPE_GCS => {
                             last_gcs_hb = Instant::now();
@@ -719,7 +759,7 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                             let now_ns = vehicle.lock().unwrap().boot.elapsed().as_nanos() as i64 + 1;
                             let m = MavMessage::TIMESYNC(TIMESYNC_DATA { tc1: now_ns, ts1: t.ts1 });
                             let r = &mut radios[i];
-                            let _ = r.sock.try_send_to(&r.enc.encode(&m), r.target);
+                            let _ = r.sock.try_send_to(&r.bytes(&m), r.target);
                         }
                         Some(m @ (MavMessage::MISSION_COUNT(_)
                         | MavMessage::MISSION_ITEM_INT(_)
@@ -729,7 +769,7 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                             let replies = vehicle.lock().unwrap().mission_protocol(&m, cfg.system_id, &f);
                             let r = &mut radios[i];
                             for reply in replies {
-                                let _ = r.sock.try_send_to(&r.enc.encode(&reply), r.target);
+                                let _ = r.sock.try_send_to(&r.bytes(&reply), r.target);
                             }
                         }
                         Some(MavMessage::PARAM_REQUEST_READ(rq)) if rq.target_system == cfg.system_id => {
@@ -739,7 +779,7 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                             if let Some((idx, (_, (val, int)))) = v.params.iter().enumerate().find(|(_, (k, _))| **k == name) {
                                 let m = param_value(&name, *val, *int, idx as u16, count);
                                 let r = &mut radios[i];
-                                let _ = r.sock.try_send_to(&r.enc.encode(&m), r.target);
+                                let _ = r.sock.try_send_to(&r.bytes(&m), r.target);
                             }
                         }
                         Some(MavMessage::PARAM_REQUEST_LIST(rq)) if rq.target_system == cfg.system_id => {
@@ -748,7 +788,7 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                             for (idx, (name, (val, int))) in v.params.iter().enumerate() {
                                 let m = param_value(name, *val, *int, idx as u16, count);
                                 let r = &mut radios[i];
-                                let _ = r.sock.try_send_to(&r.enc.encode(&m), r.target);
+                                let _ = r.sock.try_send_to(&r.bytes(&m), r.target);
                             }
                         }
                         Some(MavMessage::COMMAND_LONG(c)) if c.target_system == cfg.system_id => {
@@ -763,7 +803,7 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                             let result = vehicle.lock().unwrap().handle_command(&c, &f, cfg.home_alt_amsl);
                             let ack = MavMessage::COMMAND_ACK(COMMAND_ACK_DATA { command: c.command, result });
                             let r = &mut radios[i];
-                            let _ = r.sock.try_send_to(&r.enc.encode(&ack), r.target);
+                            let _ = r.sock.try_send_to(&r.bytes(&ack), r.target);
                         }
                         _ => {}
                     }
@@ -786,12 +826,14 @@ pub async fn spawn(cfg: SimConfig) -> std::io::Result<SimHandle> {
                 }
                 telemetry(&mut v, &cfg, &f, tick)
             };
+            let mut msgs = msgs;
+            msgs.extend(outbox.lock().unwrap().drain(..));
             for (i, r) in radios.iter_mut().enumerate() {
                 if !up(i) {
                     continue;
                 }
                 for m in &msgs {
-                    let _ = r.sock.try_send_to(&r.enc.encode(m), r.target);
+                    let _ = r.sock.try_send_to(&r.bytes(m), r.target);
                 }
             }
         }
@@ -829,6 +871,8 @@ fn telemetry(v: &mut VehicleSim, cfg: &SimConfig, f: &Faults, tick: u64) -> Vec<
         out.push(MavMessage::GIMBAL_DEVICE_ATTITUDE_STATUS(GIMBAL_DEVICE_ATTITUDE_STATUS_DATA {
             time_boot_ms: boot_ms,
             q: [hy.cos() * hp.cos(), -hy.sin() * hp.sin(), hy.cos() * hp.sin(), hy.sin() * hp.cos()],
+            // Says so explicitly, as the standard asks of new gimbals.
+            flags: GimbalDeviceFlags::GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME,
             ..Default::default()
         }));
     }

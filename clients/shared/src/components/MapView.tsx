@@ -11,6 +11,8 @@ import type { Poi } from "../schema/Poi";
 import type { GeoPoint } from "../schema/GeoPoint";
 import type { VideoState } from "../schema/VideoState";
 import { Icon } from "./Icon";
+import { t } from "../i18n";
+import { UNIT_SYSTEMS, useUnitSystem } from "../units";
 import { addFootprint, trailFeatures, type TrailEntry } from "../trail";
 
 const RINGS_M = [100, 250, 500, 1000];
@@ -32,9 +34,9 @@ function css(name: string): string {
 function circle(lat: number, lon: number, r: number): [number, number][] {
   const pts: [number, number][] = [];
   for (let i = 0; i <= 72; i++) {
-    const t = (i / 72) * 2 * Math.PI;
-    const dLat = (r * Math.cos(t)) / 111_320;
-    const dLon = (r * Math.sin(t)) / (111_320 * Math.cos((lat * Math.PI) / 180));
+    const ang = (i / 72) * 2 * Math.PI;
+    const dLat = (r * Math.cos(ang)) / 111_320;
+    const dLon = (r * Math.sin(ang)) / (111_320 * Math.cos((lat * Math.PI) / 180));
     pts.push([lon + dLon, lat + dLat]);
   }
   return pts;
@@ -121,7 +123,7 @@ function homeEl(): HTMLDivElement {
   const el = document.createElement("div");
   el.className = "map-home";
   el.textContent = "H";
-  el.title = "Home";
+  el.title = t("Home");
   return el;
 }
 
@@ -180,7 +182,7 @@ function poiEl(p: Poi): HTMLDivElement {
   label.className = "map-poi-label";
   label.textContent = p.name;
   el.append(dot, label);
-  el.title = `${p.name}, marked by ${p.by}`;
+  el.title = t("{name}, marked by {who}", { name: p.name, who: p.by });
   return el;
 }
 
@@ -208,6 +210,8 @@ export function MapView({
   const coverageKey = covered.join(",");
   const box = useRef<HTMLDivElement>(null);
   const map = useRef<MlMap | null>(null);
+  const scale = useRef<maplibregl.ScaleControl | null>(null);
+  const units = useUnitSystem();
   const plane = useRef<maplibregl.Marker | null>(null);
   const home = useRef<maplibregl.Marker | null>(null);
   const [online, setOnline] = useState(false);
@@ -232,7 +236,8 @@ export function MapView({
       attributionControl: { compact: true },
       dragRotate: false,
     });
-    m.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
+    scale.current = new maplibregl.ScaleControl({ unit: UNIT_SYSTEMS[units].dist === "NM" ? "nautical" : "metric" });
+    m.addControl(scale.current, "bottom-right");
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.on("load", () => setReady(true));
     m.on("dragstart", () => setFollow(false));
@@ -242,7 +247,13 @@ export function MapView({
     });
     map.current = m;
     return () => m.remove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the map is made once; units follow below
   }, []);
+
+  // The scale bar follows the station's units: metres and kilometres, or nautical miles.
+  useEffect(() => {
+    scale.current?.setUnit(UNIT_SYSTEMS[units].dist === "NM" ? "nautical" : "metric");
+  }, [units]);
 
   // Theme or basemap change: repaint in place (overlays and their data stay).
   useEffect(() => {
@@ -363,28 +374,28 @@ export function MapView({
   return (
     <div className="map-wrap">
       <div ref={box} className="map" />
-      <div className="map-tools" role="group" aria-label="Map options">
+      <div className="map-tools" role="group" aria-label={t("Map options")}>
         <button className={`map-tool ${follow ? "on" : ""}`} onClick={() => setFollow((f) => !f)} aria-pressed={follow}>
-          <Icon name="crosshair" size={16} /> Follow aircraft
+          <Icon name="crosshair" size={16} /> {t("Follow aircraft")}
         </button>
         <button
           className={`map-tool ${online ? "on" : ""}`}
           onClick={() => setOnline((o) => !o)}
           aria-pressed={online}
-          title="Loads OpenStreetMap tiles over the internet"
+          title={t("Loads OpenStreetMap tiles over the internet")}
         >
-          <Icon name="layers" size={16} /> Online map
+          <Icon name="layers" size={16} /> {t("Online map")}
         </button>
       </div>
       {drawing?.active && (
         <div className="map-hint" role="status">
-          {drawing.shape === "area" ? "Click the map to add the corners of the area" : drawing.shape === "line" ? "Click the map along the corridor" : "Click the map to add points to visit"}
+          {drawing.shape === "area" ? t("Click the map to add the corners of the area") : drawing.shape === "line" ? t("Click the map along the corridor") : t("Click the map to add points to visit")}
         </div>
       )}
       {a?.position.stale && (
         <div className="map-stale" role="status">
           <Icon name="alert" size={16} />
-          {a.position.age_ms == null ? "No position received" : `Position is ${(a.position.age_ms / 1000).toFixed(1)} s old`}
+          {a.position.age_ms == null ? t("No position received") : t("Position is {s} s old", { s: (a.position.age_ms / 1000).toFixed(1) })}
         </div>
       )}
     </div>

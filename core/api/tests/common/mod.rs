@@ -46,6 +46,7 @@ pub fn users() -> UserStore {
         u("obs", vec![Role::Observer]),
         u("payload", vec![Role::Payload]),
         u("lead", vec![Role::Pilot, Role::Payload, Role::Commander]),
+        u("admin", vec![Role::Admin]),
     ])
 }
 
@@ -65,7 +66,7 @@ pub fn config(name: &str, links: Vec<(&str, LinkRole, u16)>) -> Config {
         maintenance_file: repo.join("config/maintenance.yaml"),
         flightlens: None,
         ops_server: None,
-        video: None,
+        video: vec![],
         alerts: Default::default(),
         static_dir: None,
         authority_grace_s: 2,
@@ -82,6 +83,9 @@ pub fn config(name: &str, links: Vec<(&str, LinkRole, u16)>) -> Config {
             .collect(),
         link_timings: LinkTimings::default(),
         stale_after: Default::default(),
+        signing: None,
+        release_keys_dir: repo.join("config/release-keys"),
+        signing_passphrase: None,
     }
 }
 

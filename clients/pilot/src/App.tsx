@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
+import { t, tk,
   AlertBanner,
   AlertDrawer,
   Icon,
@@ -10,6 +10,7 @@ import {
   playWarning,
   utcClock,
   toneFor,
+  useUnitSystem,
   type AuthorityAction,
   type FlightCommand,
   type PayloadCommand,
@@ -26,7 +27,7 @@ import { Checklist } from "./Checklist";
 import { RecordList, RecordView } from "./Records";
 import { Fleet } from "./Fleet";
 import { SurveyProgress, WhatNextPanel } from "./WhatNext";
-import type { BatteryInfo, FleetAircraft } from "@skywin/shared";
+import type { BatteryInfo, FleetAircraft, SigningKeyInfo } from "@skywin/shared";
 import { Login } from "./Login";
 import { StatusBar, type Theme } from "./StatusBar";
 import { Telemetry } from "./Telemetry";
@@ -38,6 +39,7 @@ import { Payload, PoiList } from "./Payload";
 import { VideoPanel, type Geolocated } from "./Video";
 import { Bookmarks } from "./Bookmarks";
 import { Overview } from "./Commander";
+import { Keys } from "./Keys";
 import { effectiveProfile, PROFILES, savedProfile, saveProfile, type Profile } from "./profile";
 
 const THEME_KEY = "skywin.theme";
@@ -56,8 +58,8 @@ const CORE_STALE_MS = 1500;
 
 function savedTheme(): Theme {
   try {
-    const t = localStorage.getItem(THEME_KEY);
-    if (t === "day" || t === "night" || t === "sunlight") return t;
+    const v = localStorage.getItem(THEME_KEY);
+    if (v === "day" || v === "night" || v === "sunlight") return v;
   } catch {
     /* ignore */
   }
@@ -66,16 +68,17 @@ function savedTheme(): Theme {
 
 type Pending = PendingConfirm & { onResult: (r: Reply) => void };
 
-type Tab = "fly" | "camera" | "overview" | "live" | "checklist" | "plan" | "fleet" | "records";
+type Tab = "fly" | "camera" | "overview" | "live" | "checklist" | "plan" | "fleet" | "records" | "keys";
 const TAB_LABEL: Record<Tab, string> = {
-  fly: "Fly",
-  camera: "Camera",
-  overview: "Overview",
-  live: "Live",
-  checklist: "Checklist",
-  plan: "Plan",
-  fleet: "Fleet",
-  records: "Records",
+  fly: tk("Fly"),
+  camera: tk("Camera"),
+  overview: tk("Overview"),
+  live: tk("Live"),
+  checklist: tk("Checklist"),
+  plan: tk("Plan"),
+  fleet: tk("Fleet"),
+  records: tk("Records"),
+  keys: tk("Keys"),
 };
 /** Tabs per station profile (MO-01); the first is the home view. */
 const PROFILE_TABS: Record<Profile, Tab[]> = {
@@ -85,28 +88,30 @@ const PROFILE_TABS: Record<Profile, Tab[]> = {
   viewer: ["live", "records"],
 };
 const AUTHORITY_TITLE: Record<AuthorityAction["kind"], string> = {
-  claim: "Take command",
-  release: "Release command",
-  take_over: "Take over command",
-  request: "Request command",
-  offer: "Hand over command",
-  accept: "Accept handover",
-  decline: "Decline handover",
-  claim_payload: "Take camera control",
-  release_payload: "Release camera control",
+  claim: tk("Take command"),
+  release: tk("Release command"),
+  take_over: tk("Take over command"),
+  request: tk("Request command"),
+  offer: tk("Hand over command"),
+  accept: tk("Accept handover"),
+  decline: tk("Decline handover"),
+  claim_payload: tk("Take camera control"),
+  release_payload: tk("Release camera control"),
 };
 const PAYLOAD_TITLE: Record<PayloadCommand["kind"], string> = {
-  point: "Point gimbal",
-  center: "Center gimbal",
-  look_down: "Look down",
-  take_photo: "Take photo",
-  start_recording: "Start recording",
-  stop_recording: "Stop recording",
+  point: tk("Point gimbal"),
+  center: tk("Center gimbal"),
+  look_down: tk("Look down"),
+  take_photo: tk("Take photo"),
+  start_recording: tk("Start recording"),
+  stop_recording: tk("Stop recording"),
 };
 const EMPTY_DRAFT: PlanDraft = { template: null, points: [], params: {}, drawing: false };
 
 export function App() {
   const core = useCore();
+  // Display units are a station choice; every view re-renders when it changes.
+  useUnitSystem();
   const { client, session, snapshot } = core;
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const [selected, setSelected] = useState<number | null>(null);
@@ -137,7 +142,10 @@ export function App() {
 
   useEffect(() => saveProfile(chosenProfile), [chosenProfile]);
   const profile: Profile = session ? effectiveProfile(chosenProfile, session.roles) : chosenProfile;
-  const tabs = PROFILE_TABS[profile];
+  // Admins manage signing keys from whichever layout they use (the core checks the role).
+  const isAdmin = !!session && session.roles.includes("admin");
+  const tabs: Tab[] = isAdmin ? [...PROFILE_TABS[profile], "keys"] : PROFILE_TABS[profile];
+  const [keys, setKeys] = useState<{ signing: boolean; keys: SigningKeyInfo[] | null }>({ signing: true, keys: null });
   // A new session (or a profile fallback) opens on that profile's home view.
   useEffect(() => {
     if (session) setTab(PROFILE_TABS[profile][0]);
@@ -172,14 +180,14 @@ export function App() {
   }, [theme]);
 
   useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
+    const v = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(v);
   }, []);
 
   // Alert tones (when sound is on): critical repeats until acknowledged; a new warning sounds once.
   useEffect(() => {
     if (!session || !sound) return;
-    const t = setInterval(() => {
+    const v = setInterval(() => {
       const tone = toneFor(core.alerts, heard.current);
       if (tone === "critical") playCritical();
       if (tone === "warning") {
@@ -187,7 +195,7 @@ export function App() {
         core.alerts.filter((a) => a.level === 2).forEach((a) => heard.current.add(a.id * 1000 + a.count));
       }
     }, 1500);
-    return () => clearInterval(t);
+    return () => clearInterval(v);
   }, [core.alerts, session, sound]);
 
   const aircraftList = snapshot?.aircraft ?? [];
@@ -198,9 +206,9 @@ export function App() {
 
   const finish = useCallback((title: string, r: Reply) => {
     if (r.status === "command_result") setLast({ title, ok: outcomeOk(r.outcome), text: `${outcomeText(r.outcome)}: ${r.detail}`, at: Date.now() });
-    else if (r.status === "ok") setLast({ title, ok: true, text: r.detail ?? "done", at: Date.now() });
+    else if (r.status === "ok") setLast({ title, ok: true, text: r.detail ?? t("done"), at: Date.now() });
     else if (r.status === "bookmarked")
-      setLast({ title, ok: true, text: `Bookmark ${r.bookmark.id} at ${utcClock(r.bookmark.t_utc_ms)}${r.bookmark.note ? `: ${r.bookmark.note}` : ""}`, at: Date.now() });
+      setLast({ title, ok: true, text: t("Bookmark {id} at {time}", { id: r.bookmark.id, time: utcClock(r.bookmark.t_utc_ms) }) + (r.bookmark.note ? `: ${r.bookmark.note}` : ""), at: Date.now() });
     else if (r.status === "error") setLast({ title, ok: false, text: r.message, at: Date.now() });
   }, []);
 
@@ -226,7 +234,7 @@ export function App() {
 
   const authority = async (act: AuthorityAction) => {
     if (!a) return;
-    const title = AUTHORITY_TITLE[act.kind];
+    const title = t(AUTHORITY_TITLE[act.kind]);
     setBusy(true);
     const r = await client.request({ type: "authority", aircraft: a.system_id, action: act });
     setBusy(false);
@@ -238,13 +246,13 @@ export function App() {
     setBusy(true);
     const r = await client.request({ type: "payload", aircraft: a.system_id, command: c });
     setBusy(false);
-    handleReply(PAYLOAD_TITLE[c.kind], r);
+    handleReply(t(PAYLOAD_TITLE[c.kind]), r);
   };
 
   const bookmark = async (note: string, tag: string | null) => {
     if (!a) return false;
     const r = await client.request({ type: "add_bookmark", aircraft: a.system_id, note, tag });
-    finish("Bookmark", r);
+    finish(t("Bookmark"), r);
     return r.status === "bookmarked";
   };
 
@@ -274,7 +282,7 @@ export function App() {
     const p = pending;
     setPending(null);
     await client.request({ type: "cancel", token: p.confirm.token });
-    setLast({ title: p.title, ok: false, text: "Cancelled", at: Date.now() });
+    setLast({ title: p.title, ok: false, text: t("Cancelled"), at: Date.now() });
   };
 
   const ack = (id: number) => void client.request({ type: "ack_alert", alert_id: id });
@@ -319,9 +327,15 @@ export function App() {
 
   const applyFleet = (r: Reply) => {
     if (r.status === "fleet") setFleet({ aircraft: r.aircraft, batteries: r.batteries, flightlens: r.flightlens });
-    else if (r.status === "error") setLast({ title: "Fleet", ok: false, text: r.message, at: Date.now() });
+    else if (r.status === "error") setLast({ title: t("Fleet"), ok: false, text: r.message, at: Date.now() });
   };
   const loadFleet = async () => applyFleet(await client.request({ type: "get_fleet" }));
+
+  const applyKeys = (title: string, r: Reply) => {
+    if (r.status === "signing_keys") setKeys({ signing: r.signing, keys: r.keys });
+    else finish(title, r);
+  };
+  const loadKeys = async () => applyKeys(t("Signing keys"), await client.request({ type: "signing_keys" }));
 
   const loadRecords = async () => {
     setRecords(null);
@@ -337,6 +351,7 @@ export function App() {
   useEffect(() => {
     if (tab === "records" && session) void loadRecords();
     if (tab === "fleet" && session) void loadFleet();
+    if (tab === "keys" && session) void loadKeys();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, session]);
 
@@ -356,8 +371,8 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "b" && e.key !== "B") return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+      const v = e.target as HTMLElement | null;
+      if (v && (v.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(v.tagName))) return;
       e.preventDefault();
       void bookmarkRef.current("", null);
     };
@@ -402,7 +417,7 @@ export function App() {
         <div className="banner banner-1 core-lost" role="alert">
           <Icon name="triangle" size={22} />
           <div className="banner-text">
-            <p className="banner-title">{core.conn === "open" ? "No updates from the core service" : "Connection to the core service lost"}</p>
+            <p className="banner-title">{core.conn === "open" ? t("No updates from the core service") : t("Connection to the core service lost")}</p>
             <p className="banner-action">
               Values on screen are frozen. The aircraft keeps flying under PX4. Reconnecting automatically; use QGroundControl if this lasts.
             </p>
@@ -415,7 +430,7 @@ export function App() {
           <Icon name="bell" size={18} />
           <p>{n.text}</p>
           <button className="btn small" onClick={() => core.dismissNotice(n.id)}>
-            Dismiss
+            {t("Dismiss")}
           </button>
         </div>
       ))}
@@ -454,18 +469,18 @@ export function App() {
           </div>
           <AlertDrawer alerts={core.alerts} log={core.log} onAck={ack} canAck={canAck} />
         </div>
-        <aside className="rail" aria-label="Aircraft">
-          <nav className="rail-tabs" role="tablist" aria-label="Station views">
-            {tabs.map((t) => (
-              <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
-                {TAB_LABEL[t]}
-                {t === "checklist" && a?.run && !a.run.closed && <span className="tab-dot" aria-label="in progress" />}
+        <aside className="rail" aria-label={t("Aircraft")}>
+          <nav className="rail-tabs" role="tablist" aria-label={t("Station views")}>
+            {tabs.map((tb) => (
+              <button key={tb} role="tab" aria-selected={tab === tb} className={tab === tb ? "on" : ""} onClick={() => setTab(tb)}>
+                {t(TAB_LABEL[tb])}
+                {tb === "checklist" && a?.run && !a.run.closed && <span className="tab-dot" aria-label="in progress" />}
               </button>
             ))}
           </nav>
           {profile !== chosenProfile && (
             <p className="profile-fallback" role="status">
-              Your account has no {PROFILES[chosenProfile].label.toLowerCase()} role, so this station shows the read-only viewer layout.
+              {t("Your account has no {role} role, so this station shows the read-only viewer layout.", { role: t(PROFILES[chosenProfile].label) })}
             </p>
           )}
           {(tab === "fly" || tab === "camera" || tab === "live") && (
@@ -491,6 +506,27 @@ export function App() {
                 applyFleet(await client.request({ type: "set_in_maintenance", aircraft, in_maintenance: out, note }));
                 setBusy(false);
               }}
+            />
+          ) : tab === "keys" ? (
+            <Keys
+              keys={keys.keys}
+              signing={keys.signing}
+              aircraft={aircraftList}
+              busy={busy}
+              onRefresh={() => void loadKeys()}
+              onGenerate={async (aircraft) => {
+                setBusy(true);
+                applyKeys(t("Make key"), await client.request({ type: "generate_key", aircraft }));
+                setBusy(false);
+              }}
+              onRotate={async (aircraft, reason) => {
+                setBusy(true);
+                applyKeys(t("Rotate key"), await client.request({ type: "rotate_key", aircraft, reason }));
+                setBusy(false);
+              }}
+              onLoad={(aircraft) =>
+                void act("Load signing key", { type: "signing", aircraft, action: { kind: "load_key" } }, () => void loadKeys())
+              }
             />
           ) : tab === "records" ? (
             <RecordList records={records} ops={snapshot?.ops_sync} onOpen={(id) => void openRecord(id)} onRefresh={() => void loadRecords()} />
@@ -532,8 +568,8 @@ export function App() {
               <>
                 <section className="rail-section viewer-note">
                   <p>
-                    <strong>Watching {a.name}.</strong>{" "}
-                    {a.authority ? `${a.authority.username} flies it from ${a.authority.station}.` : "Nobody holds command."} This station is read-only.
+                    <strong>{t("Watching {aircraft}.", { aircraft: a.name })}</strong>{" "}
+                    {a.authority ? t("{user} flies it from {station}.", { user: a.authority.username, station: a.authority.station }) : t("Nobody holds command.")} {t("This station is read-only.")}
                   </p>
                 </section>
                 {a.mission?.progress && <SurveyProgress p={a.mission.progress} name={a.mission.name} />}
@@ -562,7 +598,7 @@ export function App() {
                   onComplete={(step, value) => {
                     // The confirmation names the action it performs.
                     const kind = a.run?.phases.flatMap((p) => p.steps).find((s) => s.id === step)?.kind;
-                    const title = kind === "action" ? "Upload and verify" : kind === "signoff" ? "Sign off" : "Checklist step";
+                    const title = kind === "action" ? t("Upload and verify") : kind === "signoff" ? t("Sign off") : t("Checklist step");
                     void act(title, { type: "complete_step", aircraft: a.system_id, step, value });
                   }}
                   onOverride={(step) => void act("Override step", { type: "override_step", aircraft: a.system_id, step })}
@@ -596,8 +632,8 @@ export function App() {
             )
           ) : (
             <section className="rail-section rail-empty">
-              <h3>No aircraft yet</h3>
-              <p>Telemetry appears as soon as an autopilot heartbeat arrives on {(snapshot?.links ?? []).map((l) => l.name).join(" or ") || "a configured link"}.</p>
+              <h3>{t("No aircraft yet")}</h3>
+              <p>{t("Telemetry appears as soon as an autopilot heartbeat arrives on {links}.", { links: (snapshot?.links ?? []).map((l) => l.name).join(t(" or ")) || t("a configured link") })}</p>
             </section>
           )}
         </aside>
@@ -615,22 +651,22 @@ export function App() {
             }}
           >
             <div className="modal-head">
-              <h2>Mark point</h2>
+              <h2>{t("Mark point")}</h2>
             </div>
             <p className="modal-effect num">
               {poiDraft.at[0].toFixed(5)}, {poiDraft.at[1].toFixed(5)}
             </p>
             <label className="field">
-              <span>Name</span>
-              <small>Every station sees this point on its map.</small>
+              <span>{t("Name")}</span>
+              <small>{t("Every station sees this point on its map.")}</small>
               <input value={poiDraft.name} onChange={(e) => setPoiDraft({ ...poiDraft, name: e.target.value })} maxLength={60} autoFocus required />
             </label>
             <div className="modal-actions">
               <button type="button" className="btn ghost" onClick={() => setPoiDraft(null)}>
-                Cancel
+                {t("Cancel")}
               </button>
               <button className="btn primary" disabled={!poiDraft.name.trim()}>
-                Mark point
+                {t("Mark point")}
               </button>
             </div>
           </form>

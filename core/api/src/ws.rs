@@ -263,6 +263,23 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             });
         }
 
+        m @ (ClientMsg::SigningKeys { .. } | ClientMsg::GenerateKey { .. } | ClientMsg::RotateKey { .. }) => {
+            let s = current.expect("checked");
+            reply(out, id, crate::keys::handle(app, &s, m));
+        }
+
+        ClientMsg::Signing { aircraft, action, .. } => {
+            let s = current.expect("checked");
+            let (app, out) = (app.clone(), out.clone());
+            tokio::spawn(async move {
+                let o = app.commands.signing(&requester(&s), aircraft, action).await;
+                for n in o.notices {
+                    let _ = app.notices.send(n);
+                }
+                reply(&out, id, o.reply);
+            });
+        }
+
         ClientMsg::Payload { aircraft, command, .. } => {
             let s = current.expect("checked");
             let (app, out) = (app.clone(), out.clone());
@@ -274,7 +291,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
 
         ClientMsg::Geolocate { aircraft, u, v, .. } => {
             // Read-only: every signed-in role may ask where a point of the video is.
-            let Some(video) = app.video.as_ref().filter(|vd| vd.cfg.aircraft == aircraft) else {
+            let Some(video) = app.video_for(aircraft) else {
                 return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
             };
             let Some(a) = app.aircraft_state(aircraft) else {
@@ -288,7 +305,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
 
         ClientMsg::VideoOffer { aircraft, sdp, .. } => {
             // Read-only like the snapshot: every signed-in role may watch.
-            let Some(video) = app.video.as_ref().filter(|vd| vd.cfg.aircraft == aircraft) else {
+            let Some(video) = app.video_for(aircraft) else {
                 return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
             };
             match video.live.answer(&sdp).await {
@@ -303,7 +320,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             if !s.roles.iter().any(|r| matches!(r, Role::Pilot | Role::Payload | Role::Commander)) {
                 return reply(out, id, error("not_permitted", "observers cannot add bookmarks"));
             }
-            let Some(video) = app.video.as_ref().filter(|vd| vd.cfg.aircraft == aircraft) else {
+            let Some(video) = app.video_for(aircraft) else {
                 return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
             };
             let Some(a) = app.aircraft_state(aircraft) else {

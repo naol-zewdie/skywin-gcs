@@ -2,7 +2,7 @@
 // Nothing reaches the aircraft from here except through "Upload", which the core confirms.
 
 import type { AircraftState, CheckStatus, MissionPlan, ParamSpec, TemplateInfo, ValidationReport } from "@skywin/shared";
-import { Icon, distance } from "@skywin/shared";
+import { t, tk, Icon, distance } from "@skywin/shared";
 
 export interface PlanDraft {
   template: TemplateInfo | null;
@@ -19,9 +19,9 @@ export interface PlanResult {
 const CHECK_ICON: Record<CheckStatus, "check" | "x" | "circle"> = { pass: "check", fail: "x", unknown: "circle" };
 
 const DRAW_HINT: Record<string, string> = {
-  area: "corners of the area",
-  points: "points to visit",
-  line: "points along the corridor",
+  area: tk("Click the map to add the corners of the area."),
+  points: tk("Click the map to add the points to visit."),
+  line: tk("Click the map to add the points along the corridor."),
 };
 
 function Param({ spec, value, onChange }: { spec: ParamSpec; value: number; onChange: (v: number) => void }) {
@@ -29,7 +29,7 @@ function Param({ spec, value, onChange }: { spec: ParamSpec; value: number; onCh
     <label className="param">
       <span>{spec.label}</span>
       <span className="stepper">
-        <button type="button" onClick={() => onChange(Math.max(spec.min, value - spec.step))} aria-label={`Lower ${spec.label}`}>
+        <button type="button" onClick={() => onChange(Math.max(spec.min, value - spec.step))} aria-label={t("Lower {what}", { what: spec.label })}>
           −
         </button>
         <input
@@ -43,7 +43,7 @@ function Param({ spec, value, onChange }: { spec: ParamSpec; value: number; onCh
           aria-label={spec.label}
         />
         {spec.unit && <span className="unit">{spec.unit}</span>}
-        <button type="button" onClick={() => onChange(Math.min(spec.max, value + spec.step))} aria-label={`Raise ${spec.label}`}>
+        <button type="button" onClick={() => onChange(Math.min(spec.max, value + spec.step))} aria-label={t("Raise {what}", { what: spec.label })}>
           +
         </button>
       </span>
@@ -78,18 +78,18 @@ export function Plan({
   onUpload: () => void;
   onStartProcedure: () => void;
 }) {
-  const t = draft.template;
+  const tpl = draft.template;
   const choose = (tpl: TemplateInfo) =>
     setDraft({ template: tpl, points: [], params: Object.fromEntries(tpl.params.map((p) => [p.key, p.default])), drawing: true });
-  const enough = !!t && draft.points.length >= t.min_points;
+  const enough = !!tpl && draft.points.length >= tpl.min_points;
   const status = a.mission;
   const current = result && status?.plan_id === result.plan.id ? status : null;
 
   if (!canPlan) {
     return (
       <section className="rail-section">
-        <h3>Mission planning</h3>
-        <p className="dim small">Pilots and commanders plan missions. You can see the planned route on the map.</p>
+        <h3>{t("Mission planning")}</h3>
+        <p className="dim small">{t("Pilots and commanders plan missions. You can see the planned route on the map.")}</p>
       </section>
     );
   }
@@ -97,10 +97,10 @@ export function Plan({
   return (
     <>
       <section className="rail-section">
-        <h3>Mission type</h3>
-        <div className="choices" role="radiogroup" aria-label="Mission type">
+        <h3>{t("Mission type")}</h3>
+        <div className="choices" role="radiogroup" aria-label={t("Mission type")}>
           {templates.map((tpl) => (
-            <button key={tpl.id} role="radio" aria-checked={t?.id === tpl.id} className={`choice ${t?.id === tpl.id ? "on" : ""}`} onClick={() => choose(tpl)}>
+            <button key={tpl.id} role="radio" aria-checked={tpl?.id === tpl.id} className={`choice ${tpl?.id === tpl.id ? "on" : ""}`} onClick={() => choose(tpl)}>
               <strong>{tpl.name}</strong>
               <span>{tpl.description}</span>
             </button>
@@ -108,31 +108,31 @@ export function Plan({
         </div>
       </section>
 
-      {t && (
+      {tpl && (
         <section className="rail-section">
           <div className="section-head">
-            <h3>On the map</h3>
+            <h3>{t("On the map")}</h3>
             <span className="dim small">
-              {draft.points.length} of at least {t.min_points}
+              {t("{n} of at least {min}", { n: draft.points.length, min: tpl.min_points })}
             </span>
           </div>
           <p className="dim small">
-            {draft.drawing ? `Click the map to add the ${DRAW_HINT[t.draw] ?? "points"}.` : "Drawing paused. Resume to add more points."}
+            {draft.drawing ? t(DRAW_HINT[tpl.draw] ?? "Click the map to add the points to visit.") : t("Drawing paused. Resume to add more points.")}
           </p>
           <div className="row-buttons">
             <button className="btn small" onClick={() => setDraft({ ...draft, drawing: !draft.drawing })}>
-              {draft.drawing ? "Pause drawing" : "Resume drawing"}
+              {draft.drawing ? t("Pause drawing") : t("Resume drawing")}
             </button>
             <button className="btn small" disabled={draft.points.length === 0} onClick={() => setDraft({ ...draft, points: draft.points.slice(0, -1) })}>
-              Undo last point
+              {t("Undo last point")}
             </button>
             <button className="btn small" disabled={draft.points.length === 0} onClick={() => setDraft({ ...draft, points: [] })}>
-              Clear
+              {t("Clear")}
             </button>
           </div>
 
-          <h3>Settings</h3>
-          {t.params.map((p) => (
+          <h3>{t("Settings")}</h3>
+          {tpl.params.map((p) => (
             <Param key={p.key} spec={p} value={draft.params[p.key] ?? p.default} onChange={(v) => setDraft({ ...draft, params: { ...draft.params, [p.key]: v } })} />
           ))}
           {error && (
@@ -141,7 +141,7 @@ export function Plan({
             </p>
           )}
           <button className="btn primary wide-sm" disabled={!enough || busy} onClick={onGenerate}>
-            {busy ? "Planning…" : "Plan and check"}
+            {busy ? t("Planning…") : t("Plan and check")}
           </button>
         </section>
       )}
@@ -150,19 +150,19 @@ export function Plan({
         <section className="rail-section">
           <div className="section-head">
             <h3>{result.plan.template_name}</h3>
-            <span className={`tag ${result.validation.ok ? "tag-ok" : "tag-crit"}`}>{result.validation.ok ? "Ready to upload" : "Needs changes"}</span>
+            <span className={`tag ${result.validation.ok ? "tag-ok" : "tag-crit"}`}>{result.validation.ok ? t("Ready to upload") : t("Needs changes")}</span>
           </div>
           <dl className="facts">
             <div>
-              <dt>Distance</dt>
+              <dt>{t("Distance")}</dt>
               <dd className="num">{distance(result.plan.length_m)}</dd>
             </div>
             <div>
-              <dt>Flight time</dt>
+              <dt>{t("Flight time")}</dt>
               <dd className="num">about {Math.round(result.plan.duration_s / 60)} min</dd>
             </div>
             <div>
-              <dt>Mission items</dt>
+              <dt>{t("Mission items")}</dt>
               <dd className="num">{result.plan.items.length}</dd>
             </div>
           </dl>
@@ -180,17 +180,17 @@ export function Plan({
           {current?.uploaded && (
             <p className={`result ${current.verified ? "ok" : "fail"}`} role="status">
               <Icon name={current.verified ? "check" : "x"} size={16} />
-              <span>{current.verified ? "On the aircraft and verified" : current.detail}</span>
+              <span>{current.verified ? t("On the aircraft and verified") : current.detail}</span>
             </p>
           )}
           <div className="row-buttons">
             {!hasOpenRun && (
               <button className="btn primary" disabled={!result.validation.ok || busy} onClick={onStartProcedure}>
-                Start checklist with this mission
+                {t("Start checklist with this mission")}
               </button>
             )}
             <button className="btn" disabled={!result.validation.ok || busy} onClick={onUpload}>
-              Upload now
+              {t("Upload now")}
             </button>
           </div>
         </section>

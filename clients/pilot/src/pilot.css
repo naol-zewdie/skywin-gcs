@@ -247,6 +247,7 @@
 .login { min-height: 100%; display: grid; place-items: center; padding: var(--sp-5) var(--sp-4); }
 .login-form { width: min(400px, 100%); }
 .login-mark { display: grid; place-items: center; width: 48px; height: 48px; border-radius: var(--radius-lg); background: var(--ink); color: var(--ink-text); }
+.login-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
 .login h1 { margin: var(--sp-5) 0 var(--sp-2); font-family: var(--font-display); font-size: 40px; font-weight: var(--fw-bold); line-height: 1; letter-spacing: -0.01em; }
 .login-sub { margin: 0 0 var(--sp-5); color: var(--text-2); font-size: var(--fs-lg); line-height: 1.45; }
 .login-sub strong { color: var(--text); font-weight: var(--fw-medium); }
@@ -662,3 +663,20 @@ a.verdict { text-decoration: underline; text-underline-offset: 3px; }
   border-radius: var(--radius-sm);
 }
 .bookmark-time { color: var(--text-2); font-size: var(--fs-sm); min-width: 64px; }
+
+/* Signing keys (SE-03) */
+.sign-state { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--radius-sm); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.sign-ok { background: var(--ok-bg); color: var(--ok); }
+.sign-caution { background: var(--caution-bg); color: var(--caution); }
+.sign-warning { background: var(--warn-bg); color: var(--warn); }
+.sign-unknown { background: var(--surface-3); color: var(--text-3); }
+.keys { display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.keys-bar { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-2); }
+.keys-bar label { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--text-3); flex: 1; min-width: 14rem; }
+.key-meta { display: flex; flex-direction: column; gap: var(--sp-2); margin: 0 0 var(--sp-2); }
+.key-meta dt { font-size: var(--fs-xs); color: var(--text-3); }
+.key-meta dd { margin: 0; }
+.key-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.key-history { margin: var(--sp-2) 0 0; padding-left: var(--sp-4); font-size: var(--fs-sm); }
+.signing-row { display: flex; align-items: flex-start; gap: var(--sp-2); }
+.units-select { font-size: var(--fs-sm); padding: 2px 4px; border-radius: var(--radius-sm); border: var(--line) solid var(--border); background: var(--surface); color: var(--text); }

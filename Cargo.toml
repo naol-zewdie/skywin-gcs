@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core/proto", "core/links", "core/vehicle", "core/auth", "core/recorder", "core/alerts", "core/commands", "core/missions", "core/procedures", "core/records", "core/whatnext", "core/sync", "core/tls", "core/video", "core/api", "server", "sim/px4sim", "sim/linkfault"]
+members = ["core/proto", "core/signing", "core/release", "core/links", "core/vehicle", "core/auth", "core/recorder", "core/alerts", "core/commands", "core/missions", "core/procedures", "core/records", "core/whatnext", "core/sync", "core/tls", "core/video", "core/api", "server", "sim/px4sim", "sim/linkfault"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,7 @@ thiserror = "2"
 anyhow = "1"
 ts-rs = { version = "11", features = ["serde-compat"] }
 skywin-proto = { path = "core/proto" }
+skywin-signing = { path = "core/signing" }
 skywin-links = { path = "core/links" }
 skywin-vehicle = { path = "core/vehicle" }
 skywin-commands = { path = "core/commands" }

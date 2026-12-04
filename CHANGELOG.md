@@ -1,0 +1,28 @@
+# Changelog
+
+Each release names its version here (`## X.Y.Z`); `scripts/build-release.ps1` refuses to pack
+a version without a section. Phases follow the design and build plan (section 17).
+
+## Unreleased
+
+Phase 6: hardening.
+- MAVLink 2 message signing with one key per aircraft (SE-03): keys made, rotated and loaded by
+  an admin from the Keys page, stored encrypted, every outgoing frame signed, incoming frames
+  checked, signing alerts and status. Needs checking on PX4 SITL and the bench.
+- Signed release packages, installed by an admin with the core stopped, with rollback to the
+  previous version (SE-05). `skywin-release` packs and signs; `skywin-core update` installs.
+- The pilot, payload and commander stations in Amharic, chosen per station in the status bar
+  or on the sign-in page (NF-07). The translation still needs review by operators; text written
+  by the core and the operations pages are still English.
+- Display units per station: metric, metric with km/h, or aviation (ft, kn, ft/min, NM). The
+  core stays in SI; figures in core-written text keep their SI value with the converted one
+  added.
+- The core holds a lock on its data folder: a second core on the same data is refused.
+- Phase 5 follow-ups: gimbal yaw frame from the gimbal's flags; roll about the boresight in
+  geolocation; several aircraft with payloads at one station.
+
+## 0.1.0
+
+Phases 1 to 5: core, links and simulator; pilot station; missions, procedures and records;
+what-next and fleet; handover, payload and commander stations, TLS, operations server; payload
+video, geolocation, live view, bookmarks and replay export.

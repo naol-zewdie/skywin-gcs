@@ -141,7 +141,7 @@ async fn the_server_relays_live_telemetry_and_video() {
         poll_s: 1,
         max_backoff_s: 30,
     });
-    cfg.video = Some(skywin_core::video::VideoConfig {
+    cfg.video = vec![skywin_core::video::VideoConfig {
         listen: format!("127.0.0.1:{vport}"),
         aircraft: 1,
         hfov_deg: 48.0,
@@ -149,7 +149,7 @@ async fn the_server_relays_live_telemetry_and_video() {
         record: false,
         terrain: None,
         webrtc_ips: vec![],
-    });
+    }];
     let station = cfg.station_name.clone();
     let _core = skywin_core::start(cfg, users()).await.unwrap_or_else(|e| panic!("core did not start: {e:#}"));
     let _sim = skywin_px4sim::spawn(skywin_px4sim::SimConfig {

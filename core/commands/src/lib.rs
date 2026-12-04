@@ -17,7 +17,7 @@ use authority::Authority;
 use policy::{allowed, Action, Tiers};
 use serde_json::json;
 use skywin_links::LinkManager;
-use skywin_proto::api::{AuthorityAction, CommandOutcome, ConfirmRequest, FlightCommand, PayloadCommand, Reply, Role};
+use skywin_proto::api::{AuthorityAction, CommandOutcome, ConfirmRequest, FlightCommand, PayloadCommand, Reply, Role, SigningAction};
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::MavMessage;
 use skywin_recorder::{Actor, AuditLog};
@@ -83,6 +83,7 @@ pub struct Notice {
 enum Request {
     Command(FlightCommand),
     Authority(AuthorityAction),
+    Signing(SigningAction),
 }
 
 impl Request {
@@ -90,6 +91,7 @@ impl Request {
         match self {
             Request::Command(c) => c.name(),
             Request::Authority(a) => policy::authority_name(a),
+            Request::Signing(s) => s.name(),
         }
     }
 }
@@ -234,6 +236,7 @@ impl CommandService {
             Request::Authority(AuthorityAction::TakeOver) => Action::TakeOver,
             Request::Authority(AuthorityAction::ClaimPayload | AuthorityAction::ReleasePayload) => Action::Payload,
             Request::Authority(_) => Action::ClaimOrRelease,
+            Request::Signing(_) => Action::ManageKeys,
         };
         if !allowed(&who.roles, action) {
             return Err(refuse(
@@ -263,6 +266,26 @@ impl CommandService {
                 && let Err(why) = h.gate(aircraft, cmd) {
                     return Err(refuse(CommandOutcome::Invalid, why));
                 }
+        }
+        if let Request::Signing(action) = req {
+            // A key change on an aircraft in the air could lock every station out of it.
+            if !connected {
+                return Err(refuse(CommandOutcome::NotConnected, format!("{name} is not connected")));
+            }
+            if v.airborne() || v.armed != Some(false) {
+                return Err(refuse(CommandOutcome::Invalid, format!("{name} must be disarmed on the ground to change its signing key")));
+            }
+            let pending = self.links.signer().and_then(|s| s.pending_key(aircraft));
+            if self.links.signer().is_none() {
+                return Err(refuse(CommandOutcome::Invalid, "this station does not sign (no signing section in its config)".into()));
+            }
+            if pending.is_none() {
+                let what = match action {
+                    SigningAction::LoadKey => "to load",
+                    SigningAction::ConfirmKeyLoaded => "to confirm",
+                };
+                return Err(refuse(CommandOutcome::Invalid, format!("{name} has no new key {what}; generate or rotate one first")));
+            }
         }
         Ok((v, name))
     }
@@ -331,6 +354,102 @@ impl CommandService {
             }
         };
         self.ask_confirmation(who, aircraft, req, tier, effect, warning).into()
+    }
+
+    /// A signing key action (SE-03): admin only, on the ground, always confirmed (tier 3).
+    pub async fn signing(&self, who: &Requester, aircraft: u8, action: SigningAction) -> Outcome {
+        let req = Request::Signing(action.clone());
+        let tier = self.tiers.signing(&action);
+        let (_, name) = match self.check(who, aircraft, &req, tier) {
+            Ok(x) => x,
+            Err(r) => return r.into(),
+        };
+        let id = self.links.signer().and_then(|s| s.pending_key(aircraft)).map(|(id, _)| id).unwrap_or_default();
+        let (effect, warning) = match action {
+            SigningAction::LoadKey => (
+                format!("Send signing key {id} to {name}. Once {name} signs with it, this station signs every message to {name} with it."),
+                Some(format!("Where {name} enforces signing, any station without this key can no longer command it.")),
+            ),
+            SigningAction::ConfirmKeyLoaded => (
+                format!("Treat key {id} as loaded on {name} without seeing {name} use it, and sign every message to {name} with it."),
+                Some(format!("If {name} does not hold this key and enforces signing, it will ignore this station.")),
+            ),
+        };
+        if tier == 1 {
+            return self.apply_signing(who, aircraft, action, tier, None).await;
+        }
+        self.ask_confirmation(who, aircraft, req, tier, effect, warning).into()
+    }
+
+    async fn apply_signing(&self, who: &Requester, aircraft: u8, action: SigningAction, tier: u8, reason: Option<String>) -> Outcome {
+        let name = self.vehicles.lock().unwrap().name(aircraft);
+        let Some(signer) = self.links.signer().cloned() else {
+            return result(CommandOutcome::Invalid, "this station does not sign").into();
+        };
+        let Some((id, key)) = signer.pending_key(aircraft) else {
+            return result(CommandOutcome::Invalid, format!("{name} has no new key")).into();
+        };
+        let (outcome, detail, link) = match action {
+            SigningAction::LoadKey => {
+                let msg = MavMessage::SETUP_SIGNING(SETUP_SIGNING_DATA {
+                    target_system: aircraft,
+                    target_component: 1,
+                    secret_key: key,
+                    initial_timestamp: skywin_signing::frame::timestamp_now(),
+                });
+                // SETUP_SIGNING has no acknowledgement: the aircraft signing its own messages
+                // with the new key is the confirmation. Sent signed with the active key (an
+                // aircraft holding one only accepts a new key that way), or unsigned for the
+                // first key. Repeated in case the radio drops it.
+                let mut link = None;
+                let mut loaded = false;
+                for _ in 0..3 {
+                    link = self.links.send_to(aircraft, &msg).or(link);
+                    let until = Instant::now() + Duration::from_secs(1);
+                    while Instant::now() < until {
+                        if signer.with_store(|s| s.active(aircraft).map(|(a, _)| a == id)).unwrap_or(false) {
+                            loaded = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    if loaded {
+                        break;
+                    }
+                }
+                if loaded {
+                    (CommandOutcome::Accepted, format!("{name} signs with key {id}; this station now signs with it"), link)
+                } else if link.is_none() {
+                    (CommandOutcome::NotConnected, format!("no link reaches {name}"), link)
+                } else {
+                    (
+                        CommandOutcome::TimedOut,
+                        format!(
+                            "key {id} sent, but {name} has not been seen signing with it. Signing may be off on {name} (MAV_SIGN_CFG 0). \
+                             Check, then confirm the key by hand if {name} holds it."
+                        ),
+                        link,
+                    )
+                }
+            }
+            SigningAction::ConfirmKeyLoaded => match signer.confirm_loaded(aircraft) {
+                Ok(Some(k)) => (CommandOutcome::Accepted, format!("key {} is now the active key for {name}", k.id), None),
+                Ok(None) => (CommandOutcome::Invalid, format!("{name} has no new key"), None),
+                Err(e) => (CommandOutcome::VehicleFailed, format!("the key file could not be updated: {e}"), None),
+            },
+        };
+        self.audit(
+            "signing",
+            who,
+            aircraft,
+            json!({ "request": action.name(), "key_id": id, "tier": tier, "reason": reason, "result": outcome, "detail": detail, "link": link }),
+        );
+        let notices = vec![Notice {
+            target: NoticeTarget::Role(Role::Commander),
+            level: 2,
+            text: format!("{} at {}: {} for {name} ({id}): {}", who.username, who.station, action.name().replace('_', " "), detail),
+        }];
+        Outcome { reply: result(outcome, detail), notices }
     }
 
     fn ask_confirmation(
@@ -405,6 +524,7 @@ impl CommandService {
         match p.request {
             Request::Command(cmd) => self.execute(who, p.aircraft, cmd, p.tier, reason).await,
             Request::Authority(a) => self.apply_authority(who, p.aircraft, a, p.tier, reason),
+            Request::Signing(s) => self.apply_signing(who, p.aircraft, s, p.tier, reason).await,
         }
     }
 
@@ -721,6 +841,7 @@ fn kind_of(req: &Request) -> &'static str {
     match req {
         Request::Command(_) => "command",
         Request::Authority(_) => "authority",
+        Request::Signing(_) => "signing",
     }
 }
 
@@ -728,5 +849,6 @@ fn params_of(req: &Request) -> serde_json::Value {
     match req {
         Request::Command(c) => serde_json::to_value(c).unwrap_or_default(),
         Request::Authority(a) => serde_json::to_value(a).unwrap_or_default(),
+        Request::Signing(s) => serde_json::to_value(s).unwrap_or_default(),
     }
 }
