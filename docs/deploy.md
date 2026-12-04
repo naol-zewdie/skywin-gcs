@@ -77,6 +77,11 @@ The station's Records tab shows whether everything has reached the server.
   `deploy/server.yaml`). FlightLens has no login, so it is published on this host only. To let
   operators open reports from other machines, put it behind an authenticating reverse proxy and
   change `report_base`.
+- **Live view:** the Live page shows each connected station's aircraft and, on demand, its
+  payload video. The video reaches browsers over UDP ports 8730-8739 (one per watching
+  browser): open them in the firewall and set `SKYWIN_PUBLIC_IP` in `.env` to this host's
+  address as operators reach it (its ZeroTier or WireGuard address). Without it the browser is
+  offered the container's internal address and the picture never starts.
 - **Upgrade:** `git pull`, then `docker compose up -d --build`. Database migrations run when the
   server starts.
 - **Backup:** dump the database and copy the `state` volume, which holds the certificate,
@@ -95,7 +100,7 @@ The station's Records tab shows whether everything has reached the server.
   file in the image holds the password.
 - **Maintenance rules:** the image carries `config/maintenance.yaml`, the same rules the stations
   use, so the fleet page agrees with every station.
-- **Ports:** `SKYWIN_PORT` and `FLIGHTLENS_PORT` in `.env`. If you change `FLIGHTLENS_PORT`,
+- **Ports:** `SKYWIN_PORT` and `FLIGHTLENS_PORT` in `.env`; UDP 8730-8739 for live video. If you change `FLIGHTLENS_PORT`,
   change `report_base` too.
 - **Versions:** `RUST_VERSION` (server build) and `FLIGHTLENS_VERSION` are build arguments in the
   two Dockerfiles.

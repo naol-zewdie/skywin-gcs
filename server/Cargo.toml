@@ -23,6 +23,8 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow.workspace = true
+skywin-video.workspace = true
+futures-util = "0.3"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }

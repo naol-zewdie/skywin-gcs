@@ -112,7 +112,7 @@ impl Video {
             None => None,
         };
         tracing::info!(listen = %addr, aircraft = cfg.aircraft, terrain = cfg.terrain.is_some(), "video ingest on");
-        let live = crate::webrtc::LiveView::new(ingest.clone(), &cfg.webrtc_ips);
+        let live = crate::webrtc::LiveView::new(ingest.sender(), &cfg.webrtc_ips, None);
         Ok(Self { cfg, ingest, live, bookmarks: Mutex::new(Vec::new()), terrain })
     }
 

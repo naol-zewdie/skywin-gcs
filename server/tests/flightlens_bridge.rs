@@ -87,6 +87,7 @@ async fn server(pg: &TempPg, flightlens: &str) -> skywin_server::Server {
         users_file: dir.join("users.yaml"),
         maintenance_file: None,
         web_dir: None,
+        live: Default::default(),
         // A long poll so the background bridge stays out of the way; the test drives step().
         flightlens: Some(FlightLensConfig { url: flightlens.into(), report_base: Some("https://flightlens.ops".into()), ca_file: None, poll_s: 3600, max_backoff_s: 300 }),
     };

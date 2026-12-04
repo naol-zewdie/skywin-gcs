@@ -1,6 +1,8 @@
 //! Shared end-to-end test helpers: core + px4sim + a raw WebSocket client.
 #![allow(dead_code)]
 
+pub mod viewer;
+
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use skywin_auth::{User, UserStore};

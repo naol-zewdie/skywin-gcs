@@ -86,6 +86,11 @@ impl Ingest {
         self.events.subscribe()
     }
 
+    /// The broadcast itself, for forwarders that subscribe per viewer.
+    pub fn sender(&self) -> broadcast::Sender<Event> {
+        self.events.clone()
+    }
+
     /// Start writing `<base>.ts` and `<base>.index.jsonl`. A recording already running is
     /// finished first.
     pub fn start_recording(&self, base: &Path) -> std::io::Result<()> {

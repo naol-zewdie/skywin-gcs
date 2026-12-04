@@ -8,7 +8,8 @@
 //!
 //! - [`ingest`]: MPEG-TS over UDP from the payload: status, live frames and KLV, recording;
 //! - [`ts`] and [`tsmux`]: MPEG-TS demuxing (H.264 and KLV with time stamps) and a small muxer
-//!   for the simulator and tests (ADR 0005: no video runtime on the laptops).
+//!   for the simulator and tests (ADR 0005: no video runtime on the laptops);
+//! - [`webrtc`]: live video to browsers over WebRTC, passed through and adapted per viewer.
 //!
 //! Unknown stays unknown: a missing value, unknown terrain or a ray near the horizon gives no
 //! point rather than a guessed one.
@@ -20,3 +21,4 @@ pub mod klv;
 pub mod pose;
 pub mod ts;
 pub mod tsmux;
+pub mod webrtc;

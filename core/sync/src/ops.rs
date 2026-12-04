@@ -31,6 +31,80 @@ pub struct OpsServerConfig {
     pub max_backoff_s: u64,
 }
 
+fn read_key(cfg: &OpsServerConfig) -> anyhow::Result<String> {
+    let key = std::fs::read_to_string(&cfg.key_file)
+        .map_err(|e| anyhow::anyhow!("ops_server: cannot read key_file {}: {e}", cfg.key_file.display()))?
+        .trim()
+        .to_string();
+    if key.is_empty() {
+        anyhow::bail!("ops_server: key_file {} is empty", cfg.key_file.display());
+    }
+    Ok(key)
+}
+
+/// The connection for the live feed (`POST /api/sync/live`, see `skywin_proto::live`): the
+/// same server, sync key and TLS settings as the sync, but no overall timeout, because the
+/// upload lasts as long as the station is up.
+#[derive(Clone)]
+pub struct LiveLink {
+    http: reqwest::Client,
+    url: String,
+    key: String,
+    station: String,
+}
+
+impl LiveLink {
+    pub fn new(cfg: &OpsServerConfig, station: &str) -> anyhow::Result<Self> {
+        cfg.validate()?;
+        skywin_tls::install_default_provider();
+        let key = read_key(cfg)?;
+        let mut b = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).tcp_keepalive(Duration::from_secs(15));
+        if let Some(ca) = &cfg.ca_file {
+            b = b.use_preconfigured_tls(skywin_tls::client_config(ca)?);
+        }
+        Ok(Self { http: b.build()?, url: cfg.url.trim_end_matches('/').to_string(), key, station: station.into() })
+    }
+
+    /// Stream encoded live frames to the server until `frames` closes or the connection fails.
+    /// Ends with the server's answer: `Ok` when the server closed the feed normally.
+    pub async fn stream(&self, frames: tokio::sync::mpsc::Receiver<Vec<u8>>) -> Result<(), String> {
+        let body = futures_util::stream::unfold(frames, |mut rx| async move { rx.recv().await.map(|b| (Ok::<_, std::io::Error>(b), rx)) });
+        let resp = self.post(reqwest::Body::wrap_stream(body)).send().await.map_err(|e| format!("operations server not reachable: {e}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(format!("operations server answered {status}: {}", resp.text().await.unwrap_or_default()))
+        }
+    }
+
+    /// Aircraft whose video someone on the server is watching. Video goes up only for those,
+    /// so the uplink carries no video nobody sees.
+    pub async fn wanted(&self) -> Result<Vec<u8>, String> {
+        let resp = self
+            .http
+            .get(format!("{}/api/sync/live/wanted", self.url))
+            .bearer_auth(&self.key)
+            .header("x-skywin-station", &self.station)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| format!("operations server not reachable: {e}"))?;
+        let v: Value = resp.error_for_status().map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+        Ok(v["video"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u8)).collect()).unwrap_or_default())
+    }
+
+    fn post(&self, body: reqwest::Body) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{}/api/sync/live", self.url))
+            .bearer_auth(&self.key)
+            .header("x-skywin-station", &self.station)
+            .header("x-skywin-version", skywin_proto::CORE_VERSION)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(body)
+    }
+}
+
 fn default_poll() -> u64 {
     10
 }
@@ -92,13 +166,7 @@ impl OpsAgent {
     ) -> anyhow::Result<Self> {
         cfg.validate()?;
         skywin_tls::install_default_provider();
-        let key = std::fs::read_to_string(&cfg.key_file)
-            .map_err(|e| anyhow::anyhow!("ops_server: cannot read key_file {}: {e}", cfg.key_file.display()))?
-            .trim()
-            .to_string();
-        if key.is_empty() {
-            anyhow::bail!("ops_server: key_file {} is empty", cfg.key_file.display());
-        }
+        let key = read_key(&cfg)?;
         let mut b = reqwest::Client::builder().timeout(Duration::from_secs(120)).connect_timeout(Duration::from_secs(10));
         if let Some(ca) = &cfg.ca_file {
             b = b.use_preconfigured_tls(skywin_tls::client_config(ca)?);

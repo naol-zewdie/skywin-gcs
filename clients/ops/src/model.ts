@@ -141,3 +141,15 @@ export function auditSummary(e: AuditRow): string {
     }
   }
 }
+
+/** A station's live feed older than this is shown as stale. */
+export const LIVE_STALE_MS = 5000;
+
+export type LiveState = "live" | "stale" | "offline";
+export const LIVE_LABEL: Record<LiveState, string> = { live: "Live", stale: "No update", offline: "Offline" };
+
+/** Live while connected with a fresh snapshot; offline when the upload has closed. */
+export function liveState(s: { connected: boolean; age_ms: number | null }): LiveState {
+  if (!s.connected) return "offline";
+  return s.age_ms != null && s.age_ms <= LIVE_STALE_MS ? "live" : "stale";
+}

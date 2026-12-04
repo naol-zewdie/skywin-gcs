@@ -46,6 +46,8 @@ services:
     image: skywin/server:local
     environment:
       SKYWIN_DATABASE_URL: postgres://skywin:${POSTGRES_PASSWORD}@db:5432/skywin
+      # This host's address as operators' browsers reach it, for live video (comma-separated).
+      SKYWIN_WEBRTC_IPS: ${SKYWIN_PUBLIC_IP:-}
       RUST_LOG: info
     depends_on:
       db:
@@ -54,6 +56,8 @@ services:
         condition: service_started
     ports:
       - "${SKYWIN_PORT:-8720}:8720"
+      # Live video, one port per watching browser (live.udp_ports in deploy/server.yaml).
+      - "8730-8739:8730-8739/udp"
     volumes:
       - state:/var/lib/skywin
     restart: unless-stopped

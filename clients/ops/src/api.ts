@@ -1,7 +1,7 @@
 // Operations-server API client. The session token lives for the browser tab only
 // (sessionStorage), and every 401 signs the user out with the server's reason.
 
-import type { BatteryInfo, FleetAircraft, LogSync, MissionOutcome, RecordSummary, SessionInfo } from "@skywin/shared";
+import type { BatteryInfo, FleetAircraft, LogSync, MissionOutcome, RecordSummary, SessionInfo, Snapshot } from "@skywin/shared";
 
 export type FleetEntry = FleetAircraft & { stations: string[] };
 export type FleetView = { aircraft: FleetEntry[]; batteries: BatteryInfo[]; server_version: string };
@@ -46,6 +46,18 @@ export type AuditRow = {
   detail: Record<string, unknown> | null;
   prev_hash: string;
   hash: string;
+};
+
+/** One station's live feed as relayed by the server (`GET /api/live`). */
+export type LiveStation = {
+  station: string;
+  /** The station's upload is open now. */
+  connected: boolean;
+  /** Age of the latest snapshot, null before the first. */
+  age_ms: number | null;
+  snapshot: Snapshot | null;
+  /** Video relayed per aircraft: who watches through this server. */
+  relay: Record<string, { viewers: number; slow: number }>;
 };
 
 export type FlightLensStatus = { configured: boolean; waiting: number; last_error: string | null };
@@ -100,10 +112,12 @@ export class OpsApi {
     this.onSignedOut(reason);
   }
 
-  private async request(path: string): Promise<Response> {
+  private async request(path: string, body?: unknown): Promise<Response> {
     let r: Response;
     try {
-      r = await fetch(path, { headers: { authorization: `Bearer ${this.session?.token ?? ""}` } });
+      const headers: Record<string, string> = { authorization: `Bearer ${this.session?.token ?? ""}` };
+      if (body !== undefined) headers["content-type"] = "application/json";
+      r = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
     } catch {
       throw new ApiError(0, "The operations server is not reachable.");
     }
@@ -122,6 +136,15 @@ export class OpsApi {
   async get<T>(path: string): Promise<T> {
     return (await this.request(path)).json();
   }
+
+  async post<T>(path: string, body: unknown): Promise<T> {
+    return (await this.request(path, body)).json();
+  }
+
+  live = () => this.get<{ stations: LiveStation[] }>("/api/live").then((r) => r.stations);
+  /** Answer to a WebRTC offer for a station's aircraft video, relayed by this server. */
+  liveVideo = (station: string, aircraft: number, sdp: string) =>
+    this.post<{ sdp: string }>(`/api/live/${encodeURIComponent(station)}/${aircraft}/video`, { sdp }).then((r) => r.sdp);
 
   fleet = () => this.get<FleetView>("/api/fleet");
   stations = () => this.get<StationInfo[]>("/api/stations");

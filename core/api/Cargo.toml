@@ -37,9 +37,9 @@ getrandom = "0.2"
 skywin-tls.workspace = true
 skywin-video.workspace = true
 hex = "0.4"
-str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 
 [dev-dependencies]
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"] }
 rustls.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 skywin-server = { path = "../../server" }

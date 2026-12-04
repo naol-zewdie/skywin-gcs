@@ -28,6 +28,16 @@ maintenance_file: config/maintenance.yaml
 # The operations-centre pages (npm --prefix clients run build). Without it only the API is served.
 web_dir: clients/ops/dist
 
+# Live view (the Live page): stations stream their snapshot and, while someone here watches,
+# their payload video; the server relays the video to browsers over WebRTC. Browsers reach the
+# server on UDP as well as HTTPS, so open the UDP range below in the firewall.
+live:
+  # The server's address as the operations centre reaches it (ZeroTier/WireGuard). Empty:
+  # loopback plus the interface with the default route.
+  webrtc_ips: []
+  # One UDP port per watching browser. Without it any free port is used.
+  udp_ports: [8730, 8739]
+
 # FlightLens next to the server: every flight log a station could not send itself goes there,
 # and the verdict comes back to the station on its next sync. Leave out to switch off.
 flightlens:

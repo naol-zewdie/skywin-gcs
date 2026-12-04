@@ -8,7 +8,11 @@ mod ops;
 pub use skywin_tls as tls;
 pub mod export;
 pub mod video;
-pub mod webrtc;
+/// Live video to browsers; shared with the operations server.
+pub mod webrtc {
+    pub use skywin_video::webrtc::*;
+}
+mod uplink;
 mod ws;
 
 use anyhow::Context;
@@ -314,8 +318,11 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     // Operations server: closed records, analyses, flight logs and the audit log, whenever it
     // is reachable (phase 4). A bad configuration stops the core at start, not mid-flight.
     if let Some(ops) = app.cfg.ops_server.clone() {
+        // The live feed for remote viewers rides on the same server, key and TLS settings.
+        let live = skywin_sync::ops::LiveLink::new(&ops, &app.cfg.station_name)?;
         let agent = skywin_sync::ops::OpsAgent::new(records, app.cfg.audit_path(), &app.cfg.station_name, ops, app.ops_status.clone())?;
         tokio::spawn(agent.run());
+        uplink::spawn(app.clone(), live);
     }
 
     // Parameter reader: the failsafe parameters and PX4 version the what-next engine needs.

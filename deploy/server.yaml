@@ -13,6 +13,11 @@ users_file: /var/lib/skywin/users.yaml
 maintenance_file: /etc/skywin/maintenance.yaml
 web_dir: /usr/share/skywin/ops
 
+# Live video to the operations centre: one UDP port per watching browser, published by
+# compose. The address browsers use comes from SKYWIN_WEBRTC_IPS (compose, from .env).
+live:
+  udp_ports: [8730, 8739]
+
 flightlens:
   url: http://flightlens:8000
   # Where operators open reports: FlightLens is published on this host's port 3001, localhost only.

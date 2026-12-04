@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuditRow, FleetEntry, StationInfo } from "./api";
-import { ago, auditSummary, duration, flightlensLine, stateCounts, stationQuiet, utc, versionState } from "./model";
+import { ago, liveState, auditSummary, duration, flightlensLine, stateCounts, stationQuiet, utc, versionState } from "./model";
 
 const H = 3_600_000;
 
@@ -83,5 +83,14 @@ describe("auditSummary", () => {
     expect(auditSummary(e("maintenance_status", { aircraft: "SW-01", in_maintenance: true, note: "motor noisy" }))).toBe("SW-01 out of service · motor noisy");
     expect(auditSummary(e("maintenance_done", { aircraft: "SW-01", item: "airframe_inspection", note: null }))).toBe("SW-01 · airframe inspection");
     expect(auditSummary(e("login", { station: "pilot-1", nested: { x: 1 } }))).toBe("station: pilot-1");
+  });
+});
+
+describe("live", () => {
+  it("is live only while connected with a fresh snapshot", () => {
+    expect(liveState({ connected: true, age_ms: 900 })).toBe("live");
+    expect(liveState({ connected: true, age_ms: 12_000 })).toBe("stale");
+    expect(liveState({ connected: true, age_ms: null })).toBe("stale");
+    expect(liveState({ connected: false, age_ms: 900 })).toBe("offline");
   });
 });

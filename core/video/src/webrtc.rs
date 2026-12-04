@@ -1,8 +1,10 @@
-//! Live video to the operator's browser (plan section 9, ADR 0005): the payload's H.264 is
-//! passed through over WebRTC as it arrives, with no decoding or re-encoding in the core. The
-//! browser sends an SDP offer over the station WebSocket, the core answers (ICE-lite, host
-//! candidates only, no STUN or TURN: the station network is local), and each viewer gets its
-//! own peer connection fed from the ingest broadcast.
+//! Live video to browsers (plan section 9, ADR 0005): the payload's H.264 is passed through
+//! over WebRTC as it arrives, with no decoding or re-encoding. The browser sends an SDP offer,
+//! the answer is ICE-lite with host candidates only (no STUN or TURN: stations and remote
+//! viewers reach these addresses directly, over the station network or ZeroTier/WireGuard),
+//! and each viewer gets its own peer connection fed from one broadcast of video frames. The
+//! core feeds it from the payload's stream; the operations server feeds it from the stations'
+//! live uplinks, so a stream crosses the station's uplink once however many people watch.
 //!
 //! A viewer starts at the next key frame. Payloads often send the parameter sets (SPS, PPS)
 //! only now and then, so the latest ones are kept and put in front of a key frame that lacks
@@ -15,8 +17,8 @@
 //! is broken), the core cannot ask the payload for one, so that viewer skips to the payload's
 //! next key frame rather than receive frames it cannot decode.
 
-use skywin_video::ingest::{Event as Ingested, Ingest};
-use skywin_video::ts::VideoCodec;
+use crate::ingest::Event as Ingested;
+use crate::ts::VideoCodec;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,10 +36,14 @@ pub const MAX_VIEWERS: usize = 8;
 /// A peer that has not connected by then is dropped.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Cheap to clone: every clone feeds the same viewers.
+#[derive(Clone)]
 pub struct LiveView {
-    ingest: Arc<Ingest>,
+    source: broadcast::Sender<Ingested>,
     /// Addresses offered to browsers as host candidates.
     ips: Vec<IpAddr>,
+    /// UDP ports to send from (inclusive), when only some are open (a server in a container).
+    ports: Option<(u16, u16)>,
     viewers: Arc<AtomicUsize>,
     /// Viewers on key frames only (lossy links).
     slow: Arc<AtomicUsize>,
@@ -56,13 +62,14 @@ struct ParamSets {
 pub type Refusal = (&'static str, String);
 
 impl LiveView {
-    /// `ips`: addresses to offer; empty means loopback plus the address of the interface
-    /// that holds the default route.
-    pub fn new(ingest: Arc<Ingest>, ips: &[IpAddr]) -> Self {
+    /// `source`: the video frames to forward. `ips`: addresses to offer; empty means loopback
+    /// plus the address of the interface that holds the default route. `ports`: the UDP port
+    /// range to use, or any free port.
+    pub fn new(source: broadcast::Sender<Ingested>, ips: &[IpAddr], ports: Option<(u16, u16)>) -> Self {
         str0m::crypto::from_feature_flags().install_process_default();
         let ips = if ips.is_empty() { default_ips() } else { ips.to_vec() };
         let params = Arc::new(Mutex::new(ParamSets::default()));
-        let (mut rx, keep) = (ingest.subscribe(), params.clone());
+        let (mut rx, keep) = (source.subscribe(), params.clone());
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
@@ -81,7 +88,7 @@ impl LiveView {
                 }
             }
         });
-        Self { ingest, ips, viewers: Arc::new(AtomicUsize::new(0)), slow: Arc::new(AtomicUsize::new(0)), params }
+        Self { source, ips, ports, viewers: Arc::new(AtomicUsize::new(0)), slow: Arc::new(AtomicUsize::new(0)), params }
     }
 
     /// The latest H.264 parameter sets (SPS then PPS) as Annex B, when both have been seen.
@@ -121,7 +128,7 @@ impl LiveView {
             .build(Instant::now());
         let mut sockets = Vec::new();
         for ip in &self.ips {
-            let Ok(sock) = UdpSocket::bind(SocketAddr::new(*ip, 0)).await else { continue };
+            let Some(sock) = bind(*ip, self.ports).await else { continue };
             let Ok(addr) = sock.local_addr() else { continue };
             let Ok(c) = Candidate::host(addr, "udp") else { continue };
             rtc.add_local_candidate(c);
@@ -131,7 +138,7 @@ impl LiveView {
             return Err(("unavailable", "no network address to send video from".into()));
         }
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| ("bad_request", format!("offer not accepted: {e}")))?;
-        let rx = self.ingest.subscribe();
+        let rx = self.source.subscribe();
         let (params, slow) = (self.params.clone(), self.slow.clone());
         tokio::spawn(async move {
             let _guard = guard;
@@ -148,6 +155,18 @@ impl Drop for ViewerGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// A UDP socket on `ip`: any free port, or the first free one in the range.
+async fn bind(ip: IpAddr, ports: Option<(u16, u16)>) -> Option<UdpSocket> {
+    let Some((lo, hi)) = ports else { return UdpSocket::bind(SocketAddr::new(ip, 0)).await.ok() };
+    for p in lo..=hi {
+        if let Ok(s) = UdpSocket::bind(SocketAddr::new(ip, p)).await {
+            return Some(s);
+        }
+    }
+    tracing::warn!(%ip, lo, hi, "no free UDP port for a video viewer");
+    None
 }
 
 fn default_ips() -> Vec<IpAddr> {

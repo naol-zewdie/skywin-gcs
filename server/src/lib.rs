@@ -7,6 +7,7 @@
 
 pub mod bridge;
 pub mod db;
+pub mod live;
 pub mod testing;
 
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -53,6 +54,9 @@ pub struct Config {
     /// not send itself and writes the verdict back (plan section 10).
     #[serde(default)]
     pub flightlens: Option<skywin_sync::FlightLensConfig>,
+    /// Live relay of stations' state and video to remote viewers.
+    #[serde(default)]
+    pub live: live::LiveConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +77,16 @@ impl Config {
             && !url.is_empty()
         {
             cfg.database_url = url;
+        }
+        // Inside a container the server's own address is not one browsers can reach: compose
+        // passes the host's address for live video.
+        if let Ok(ips) = std::env::var("SKYWIN_WEBRTC_IPS")
+            && !ips.trim().is_empty()
+        {
+            cfg.live.webrtc_ips = ips
+                .split(',')
+                .map(|s| s.trim().parse().map_err(|e| anyhow::anyhow!("SKYWIN_WEBRTC_IPS: {s:?}: {e}")))
+                .collect::<anyhow::Result<_>>()?;
         }
         cfg.validate()?;
         Ok(cfg)
@@ -99,6 +113,7 @@ pub struct App {
     pub rules: Rules,
     users: UserStore,
     sessions: Mutex<Sessions>,
+    pub live: live::Hub,
 }
 
 pub struct Server {
@@ -123,7 +138,8 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Server> {
     let db = Db::connect(&cfg.database_url).await?;
     let listener = tokio::net::TcpListener::bind(&cfg.listen).await.map_err(|e| anyhow::anyhow!("listen on {}: {e}", cfg.listen))?;
     let addr = listener.local_addr()?;
-    let app = Arc::new(App { cfg, db, rules, users, sessions: Mutex::new(Sessions::default()) });
+    let live = live::Hub::new(cfg.live.clone());
+    let app = Arc::new(App { cfg, db, rules, users, sessions: Mutex::new(Sessions::default()), live });
     let router = router(app.clone());
     match tls {
         Some((server_cfg, fingerprint)) => {
@@ -159,6 +175,9 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/sync/records/{id}/analysis", put(put_analysis))
         .route("/api/sync/records/{id}/log", put(put_log).layer(DefaultBodyLimit::max(MAX_LOG_BYTES)))
         .route("/api/sync/analyses", get(analyses))
+        // The live feed has no size limit: it is one upload for as long as the station runs.
+        .route("/api/sync/live", post(live_upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/sync/live/wanted", get(live_wanted))
         // Operations centre (user sign-in).
         .route("/api/login", post(login))
         .route("/api/stations", get(stations))
@@ -168,6 +187,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/audit/{station}", get(audit))
         .route("/api/fleet", get(fleet))
         .route("/api/flightlens", get(flightlens_status))
+        .route("/api/live", get(live_list))
+        .route("/api/live/{station}/{aircraft}/video", post(live_video))
         .route("/api/health", get(|| async { Json(json!({"ok": true, "version": skywin_proto::CORE_VERSION})) }))
         .route("/api/{*rest}", get(|| async { ApiError(StatusCode::NOT_FOUND, "no such API".into()) }))
         .layer(DefaultBodyLimit::max(16 << 20));
@@ -247,6 +268,37 @@ fn valid_id(id: &str) -> Result<(), ApiError> {
 }
 
 // ---- Station sync -----------------------------------------------------------------------------
+
+/// The station's live feed (`skywin_proto::live`): read until the station closes it. A
+/// corrupt stream ends the upload; the station reconnects.
+async fn live_upload(State(app): State<Arc<App>>, h: HeaderMap, body: axum::body::Body) -> Result<StatusCode, ApiError> {
+    use futures_util::StreamExt;
+    let station = station(&app, &h).await?;
+    tracing::info!(%station, "live feed connected");
+    app.live.upload_started(&station);
+    let mut stream = body.into_data_stream();
+    let mut dec = skywin_proto::live::Decoder::default();
+    let result = 'feed: loop {
+        let Some(chunk) = stream.next().await else { break Ok(StatusCode::NO_CONTENT) };
+        let Ok(chunk) = chunk else { break Ok(StatusCode::NO_CONTENT) };
+        dec.push(&chunk);
+        loop {
+            match dec.next_frame() {
+                Ok(Some(f)) => app.live.frame(&station, f),
+                Ok(None) => break,
+                Err(e) => break 'feed Err(ApiError(StatusCode::BAD_REQUEST, format!("live feed: {e}"))),
+            }
+        }
+    };
+    app.live.upload_ended(&station);
+    tracing::info!(%station, "live feed closed");
+    result
+}
+
+async fn live_wanted(State(app): State<Arc<App>>, h: HeaderMap) -> ApiResult {
+    let station = station(&app, &h).await?;
+    Ok(Json(json!({ "video": app.live.wanted(&station) })))
+}
 
 async fn audit_position(State(app): State<Arc<App>>, h: HeaderMap) -> ApiResult {
     let st = station(&app, &h).await?;
@@ -350,6 +402,33 @@ async fn flightlens_status(State(app): State<Arc<App>>, h: HeaderMap) -> ApiResu
 struct Login {
     username: String,
     password: String,
+}
+
+/// Live state of every station that has sent any (read-only).
+async fn live_list(State(app): State<Arc<App>>, h: HeaderMap) -> ApiResult {
+    user(&app, &h)?;
+    Ok(Json(app.live.list()))
+}
+
+#[derive(Deserialize)]
+struct VideoOffer {
+    sdp: String,
+}
+
+/// Watch a station's payload video over WebRTC, relayed by the server.
+async fn live_video(State(app): State<Arc<App>>, h: HeaderMap, Path((station, aircraft)): Path<(String, u8)>, Json(o): Json<VideoOffer>) -> ApiResult {
+    user(&app, &h)?;
+    match app.live.offer(&station, aircraft, &o.sdp).await {
+        Ok(sdp) => Ok(Json(json!({ "sdp": sdp }))),
+        Err((code, msg)) => {
+            let status = match code {
+                "not_live" => StatusCode::NOT_FOUND,
+                "busy" | "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            Err(ApiError(status, msg))
+        }
+    }
 }
 
 async fn login(State(app): State<Arc<App>>, Json(l): Json<Login>) -> ApiResult {

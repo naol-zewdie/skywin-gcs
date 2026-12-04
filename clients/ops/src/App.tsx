@@ -10,9 +10,11 @@ import { FleetPage } from "./FleetPage";
 import { RecordsPage } from "./RecordsPage";
 import { StationsPage } from "./StationsPage";
 import { AuditPage } from "./AuditPage";
+import { LivePage } from "./LivePage";
 
-type Page = "fleet" | "records" | "stations" | "audit";
+type Page = "live" | "fleet" | "records" | "stations" | "audit";
 const PAGES: { id: Page; label: string; icon: IconName }[] = [
+  { id: "live", label: "Live", icon: "camera" },
   { id: "fleet", label: "Fleet", icon: "layers" },
   { id: "records", label: "Records", icon: "route" },
   { id: "stations", label: "Stations", icon: "signal" },
@@ -129,6 +131,7 @@ export function App() {
         </div>
       </aside>
       <main className="main">
+        {page === "live" && <LivePage api={api} theme={theme} station={arg} aircraft={query.get("aircraft")} />}
         {page === "fleet" && <FleetPage api={api} />}
         {page === "records" && <RecordsPage api={api} selected={arg} station={query.get("station")} aircraft={query.get("aircraft")} />}
         {page === "stations" && <StationsPage api={api} />}
