@@ -460,6 +460,7 @@ impl Vehicle {
             what_next: vec![],
             battery_rate_pct_min: self.battery_rate_pct_min(),
             camera_triggers: self.camera_triggers,
+            time_on_station_s: None,
             payload_authority: None,
             gimbal: self.gimbal_at.map(|_| GimbalState {
                 pitch_deg: self.gimbal.map(|g| g.0),

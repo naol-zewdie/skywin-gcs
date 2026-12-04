@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Alert } from "./schema/Alert";
-import { age, bannerAlerts, distance, heading, num, staleTitle, toneFor } from "./format";
+import { age, bannerAlerts, distance, heading, num, stationTime, staleTitle, toneFor } from "./format";
 
 function alert(id: number, level: number, over: Partial<Alert> = {}): Alert {
   return {
@@ -55,5 +55,12 @@ describe("tones", () => {
     expect(toneFor([alert(2, 2)], new Set())).toBe("warning");
     expect(toneFor([alert(2, 2)], new Set([2001]))).toBeNull();
     expect(toneFor([alert(3, 3)], new Set())).toBeNull();
+  });
+
+  it("shows time on station in whole minutes", () => {
+    expect(stationTime(null)).toBe("—");
+    expect(stationTime(0)).toBe("return now");
+    expect(stationTime(75)).toBe("1 min");
+    expect(stationTime(1608)).toBe("26 min");
   });
 });

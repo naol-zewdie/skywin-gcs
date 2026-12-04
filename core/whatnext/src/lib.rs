@@ -268,6 +268,24 @@ fn geofence(v: &View, a: &AircraftState) -> WhatNext {
     WhatNext { event: e, text: format!("Geofence: {where_}. On breach PX4 will {what}."), source, known: true, caution: close || action_caution }
 }
 
+/// Time on station (MD-03), in seconds: how long the aircraft can stay before it must start
+/// home to land with the battery at PX4's low-battery warning level (BAT_LOW_THR). It uses
+/// the battery use measured in flight and the return time from PX4's own speeds, so it is
+/// `None` until both are known. 0 means start home now.
+pub fn time_on_station_s(mappings: &[Mapping], version: Option<&str>, params: &HashMap<String, f64>, a: &AircraftState) -> Option<f32> {
+    let version = version?;
+    let m = mappings.iter().find(|m| m.applies(version))?;
+    let v = View { m, p: params };
+    if !airborne(a) {
+        return None;
+    }
+    let pct = a.battery_pct.filter(|_| !a.battery.stale)? as f64;
+    let rate = a.battery_rate_pct_min.map(|r| r as f64).filter(|r| *r > 0.01)?;
+    let low = v.num("battery_low_fraction")? * 100.0;
+    let home = return_time(&v, a)?;
+    Some(((pct - low) / rate * 60.0 - home).max(0.0) as f32)
+}
+
 /// Outcomes for one aircraft. `version` is the reported PX4 version, if any.
 pub fn evaluate(mappings: &[Mapping], version: Option<&str>, params: &HashMap<String, f64>, a: &AircraftState) -> Vec<WhatNext> {
     let all = [FailsafeEvent::LinkLoss, FailsafeEvent::LowBattery, FailsafeEvent::Geofence, FailsafeEvent::RcLoss];
@@ -330,6 +348,25 @@ mod tests {
 
     fn m() -> Vec<Mapping> {
         vec![Mapping::parse(MAP).unwrap()]
+    }
+
+    #[test]
+    fn time_on_station_leaves_the_return_and_the_warning_level() {
+        let t = |a: &AircraftState| time_on_station_s(&m(), Some("1.14.3"), &params(&[]), a);
+        // 80% down to the 20% warning level at 2%/min is 30 min; the return takes 192 s.
+        assert_eq!(t(&flying(1200.0, 30.0, 80.0, Some(2.0))), Some(1800.0 - 192.0));
+        // Already too low to stay: start home now.
+        assert_eq!(t(&flying(1200.0, 30.0, 22.0, Some(2.0))), Some(0.0));
+        // Unknown until the battery use is measured, and not shown on the ground.
+        assert_eq!(t(&flying(1200.0, 30.0, 80.0, None)), None);
+        let mut ground = flying(0.0, 0.0, 80.0, Some(2.0));
+        ground.landed = Some(LandedState::OnGround);
+        assert_eq!(t(&ground), None);
+        // A stale battery reading or an unknown PX4 version gives no figure.
+        let mut stale = flying(1200.0, 30.0, 80.0, Some(2.0));
+        stale.battery.stale = true;
+        assert_eq!(t(&stale), None);
+        assert_eq!(time_on_station_s(&m(), Some("0.9"), &params(&[]), &flying(1200.0, 30.0, 80.0, Some(2.0))), None);
     }
 
     #[test]

@@ -66,6 +66,14 @@ export function modeLabel(m: FlightMode | null | undefined): string {
 /** Modes a pilot may select directly (others are reached through commands). */
 export const SELECTABLE_MODES: FlightMode[] = ["position", "altitude", "hold", "mission", "return", "land"];
 
+/** Time on station (MD-03): whole minutes, or "return now" at 0. */
+export function stationTime(s: number | null | undefined): string {
+  if (s == null) return DASH;
+  if (s < 30) return "return now";
+  if (s < 90) return "1 min";
+  return `${Math.floor(s / 60)} min`;
+}
+
 export function utcClock(ms: number): string {
   const d = new Date(ms);
   return `${d.toISOString().slice(11, 19)}Z`;

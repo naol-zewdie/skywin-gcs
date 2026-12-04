@@ -55,4 +55,10 @@ battery_rate_pct_min: number | null,
 /**
  * Camera trigger count since the last arm (CAMERA_TRIGGER).
  */
-camera_triggers: number | null, };
+camera_triggers: number | null, 
+/**
+ * Time on station (MD-03): seconds left before the aircraft must start home to land with
+ * the battery at PX4's low-battery warning level, from the measured battery use and the
+ * return time. Null when any of those is unknown or the aircraft is on the ground.
+ */
+time_on_station_s: number | null, };

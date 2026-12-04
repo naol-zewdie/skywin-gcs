@@ -535,6 +535,7 @@ fn state_tick(app: &App) {
         for a in &mut aircraft {
             if let Some(v) = store.get(a.system_id) {
                 a.what_next = skywin_whatnext::evaluate(&app.px4_maps, a.autopilot_version.as_deref(), &v.params, a);
+                a.time_on_station_s = skywin_whatnext::time_on_station_s(&app.px4_maps, a.autopilot_version.as_deref(), &v.params, a);
             }
         }
     }

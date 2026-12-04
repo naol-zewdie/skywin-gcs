@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AircraftState, CoreClient, GeoPoint } from "@skywin/shared";
-import { Icon, age } from "@skywin/shared";
+import { Icon, age, stationTime } from "@skywin/shared";
 
 type Conn = "connecting" | "live" | "failed";
 
@@ -162,6 +162,11 @@ export function VideoPanel({
           {v.codec?.toUpperCase() ?? "—"} · {Math.round(v.kbps)} kb/s
           {v.recording && <span className="rec"> · <span className="rec-dot" aria-hidden="true" /> REC</span>}
         </span>
+        {a.time_on_station_s != null && (
+          <span className={`video-station num ${a.time_on_station_s < 300 ? "low" : ""}`} title="Time before the aircraft must start home to land at PX4's low-battery warning level">
+            On station {stationTime(a.time_on_station_s)}
+          </span>
+        )}
         <span className="spacer" />
         {conn === "failed" && (
           <button className="btn small" onClick={reconnect}>

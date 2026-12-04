@@ -22,7 +22,7 @@ function aircraft(over: Partial<AircraftState> = {}): AircraftState {
     gps: fresh, gps_fix: "3D_FIX", gps_fix_ok: true, satellites: 14, hdop: 0.7,
     health: fresh, sensors: [], home: null, distance_home_m: null, active_link: "radio",
     authority: null, payload_authority: null, gimbal: null, video: null, track: [], time_boot_ms: 0, mission: null, run: null,
-    autopilot_version: null, what_next: [], battery_rate_pct_min: null, camera_triggers: null,
+    autopilot_version: null, what_next: [], battery_rate_pct_min: null, camera_triggers: null, time_on_station_s: null,
     ...over,
   };
 }

@@ -11,6 +11,7 @@ import type { Poi } from "../schema/Poi";
 import type { GeoPoint } from "../schema/GeoPoint";
 import type { VideoState } from "../schema/VideoState";
 import { Icon } from "./Icon";
+import { addFootprint, trailFeatures, type TrailEntry } from "../trail";
 
 const RINGS_M = [100, 250, 500, 1000];
 
@@ -58,6 +59,7 @@ function style(): StyleSpecification {
       coverage: { type: "geojson", data: empty },
       draft: { type: "geojson", data: empty },
       camera: { type: "geojson", data: empty },
+      trail: { type: "geojson", data: empty },
     },
     layers: [
       { id: "bg", type: "background", paint: { "background-color": css("--map-bg") } },
@@ -74,6 +76,8 @@ function style(): StyleSpecification {
       { id: "draft-points", type: "circle", source: "draft", filter: ["==", "$type", "Point"], paint: { "circle-radius": 5, "circle-color": css("--selected"), "circle-stroke-color": css("--surface"), "circle-stroke-width": 2 } },
       // Camera footprint (what the payload sees), frame centre with its 95% accuracy circle,
       // and the last geolocated point.
+      // Coverage trail: where the camera looked in the last two minutes, fading with age.
+      { id: "trail", type: "fill", source: "trail", paint: { "fill-color": css("--camera"), "fill-opacity": ["*", 0.12, ["get", "fade"]] } },
       { id: "camera-fill", type: "fill", source: "camera", filter: ["==", "kind", "footprint"], paint: { "fill-color": css("--camera"), "fill-opacity": 0.1 } },
       { id: "camera-line", type: "line", source: "camera", filter: ["in", "kind", "footprint", "accuracy"], paint: { "line-color": css("--camera"), "line-width": 1.5, "line-opacity": 0.85 } },
       { id: "camera-points", type: "circle", source: "camera", filter: ["in", "kind", "center", "target", "bookmark"], paint: { "circle-radius": ["match", ["get", "kind"], "target", 6, "bookmark", 4, 3.5], "circle-color": ["match", ["get", "kind"], "center", css("--surface"), css("--camera")], "circle-stroke-color": ["match", ["get", "kind"], "center", css("--camera"), css("--surface")], "circle-stroke-width": 2 } },
@@ -216,6 +220,7 @@ export function MapView({
   const clickRef = useRef<((p: [number, number]) => void) | null>(null);
   clickRef.current = onClick ?? null;
   const poiMarkers = useRef(new Map<number, maplibregl.Marker>());
+  const trail = useRef<{ aircraft: number | null; entries: TrailEntry[] }>({ aircraft: null, entries: [] });
 
   useEffect(() => {
     if (!box.current) return;
@@ -256,6 +261,7 @@ export function MapView({
       m.setPaintProperty("draft-line", "line-color", css("--selected"));
       m.setPaintProperty("draft-points", "circle-color", css("--selected"));
       m.setPaintProperty("draft-points", "circle-stroke-color", css("--surface"));
+      m.setPaintProperty("trail", "fill-color", css("--camera"));
       m.setPaintProperty("camera-fill", "fill-color", css("--camera"));
       m.setPaintProperty("camera-line", "line-color", css("--camera"));
       m.setPaintProperty("camera-points", "circle-color", ["match", ["get", "kind"], "center", css("--surface"), css("--camera")]);
@@ -291,7 +297,8 @@ export function MapView({
       plane.current.setLngLat([a.lon, a.lat]);
       plane.current.setRotation(a.heading_deg ?? a.yaw_deg ?? 0);
       plane.current.getElement().classList.toggle("stale", a.position.stale);
-      if (follow || !centred.current) {
+      // Not while the operator zooms: a new easeTo would cancel the zoom halfway.
+      if ((follow || !centred.current) && !m.isZooming()) {
         m.easeTo({ center: [a.lon, a.lat], duration: centred.current ? 250 : 0 });
         centred.current = true;
       }
@@ -314,7 +321,13 @@ export function MapView({
     const m = map.current;
     if (!m || !ready) return;
     (m.getSource("camera") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: cameraFeatures(a?.video ?? null, target ?? null) });
-  }, [a?.video, target, ready]);
+    // Another aircraft selected: its trail starts afresh.
+    const id = a?.system_id ?? null;
+    if (trail.current.aircraft !== id) trail.current = { aircraft: id, entries: [] };
+    const now = Date.now();
+    trail.current.entries = addFootprint(trail.current.entries, a?.video?.footprint, now);
+    (m.getSource("trail") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: trailFeatures(trail.current.entries, now) });
+  }, [a?.video, a?.system_id, target, ready]);
 
   // Points of interest from every station.
   const poiKey = (pois ?? []).map((p) => p.id).join(",");
