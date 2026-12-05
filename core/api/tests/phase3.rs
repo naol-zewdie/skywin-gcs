@@ -245,3 +245,114 @@ async fn flight_log_reaches_flightlens_and_fleet_counts_it() {
     assert!(audit.iter().any(|e| e["kind"] == "maintenance_status"));
     assert!(audit.iter().any(|e| e["kind"] == "maintenance_done"));
 }
+
+/// DP-03/04 over 20 flights through the simulator: flights, hours and battery cycles counted
+/// from the records, an hours item coming due and reset by "mark done", and batteries reaching
+/// their cycle limit. The limits are scaled down so 20 short hops reach them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn twenty_flights_count_hours_cycles_and_maintenance() {
+    const FLIGHTS: usize = 20;
+    let dir = tmp_dir("p3-fleet20");
+    std::fs::write(
+        dir.join("quick.yaml"),
+        "id: quick\nname: Quick\nversion: 1\napplies_to: [survey, patrol, corridor]\noverride_role: commander\nphases:\n  - id: pre\n    name: Pre-flight\n    steps:\n      - {id: battery_id, type: value, role: pilot, text: Battery number, min: 1, max: 9999}\n",
+    )
+    .unwrap();
+    // 0.005 h is 18 s: each 3 m hop records about 3 s from take-off to landing, so it is due
+    // within the first 10 hops and again by the end. Two batteries, alternated,
+    // reach 10 cycles.
+    let rules = tmp_dir("p3-fleet20-rules").join("maintenance.yaml");
+    std::fs::write(
+        &rules,
+        "aircraft:\n  - {id: airframe_inspection, text: Airframe inspection, every_hours: 0.005}\n  - {id: motors, text: Motor inspection, every_hours: 50}\nbatteries:\n  max_cycles: 10\ncheck_on_verdicts: [problem]\n",
+    )
+    .unwrap();
+    let procs = dir.clone();
+    let (core, _sim) = start("p3-fleet20", |c| {
+        c.procedures_dir = procs;
+        c.maintenance_file = rules;
+    })
+    .await;
+    let mut lead = Client::login(core.addr, "lead", "lead-1").await;
+    lead.wait_connected().await;
+    assert_eq!(lead.authority("claim").await["status"], "ok");
+
+    let sw1 = |fleet: &Value| fleet["aircraft"].as_array().unwrap().iter().find(|a| a["name"] == "SW-01").unwrap().clone();
+    let item = |a: &Value, id: &str| a["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap().clone();
+    let mut done_after: Option<(usize, f64)> = None;
+    for n in 1..=FLIGHTS {
+        let battery = if n % 2 == 1 { 1 } else { 2 };
+        let r = lead.request(json!({"type": "start_procedure", "aircraft": 1, "procedure": "quick", "mission_id": null})).await;
+        assert_eq!(r["status"], "ok", "flight {n}: {r}");
+        let r = lead.request(json!({"type": "complete_step", "aircraft": 1, "step": "battery_id", "value": battery})).await;
+        assert_eq!(r["status"], "ok", "flight {n}: {r}");
+        assert_eq!(outcome(&lead.confirmed(json!({"kind": "arm"}), None).await), "accepted", "flight {n}");
+        lead.wait_for("armed", 5, |c| c.aircraft()["armed"] == true).await;
+        assert_eq!(outcome(&lead.confirmed(json!({"kind": "takeoff", "altitude_m": 3.0}), None).await), "accepted", "flight {n}");
+        lead.wait_for("climb", 30, |c| c.aircraft()["alt_rel_m"].as_f64().unwrap_or(0.0) > 2.0).await;
+        assert_eq!(outcome(&lead.confirmed(json!({"kind": "land"}), None).await), "accepted", "flight {n}");
+        lead.wait_for("landed and disarmed", 40, |c| c.aircraft()["armed"] == false).await;
+        let r = lead.request(json!({"type": "close_record", "aircraft": 1, "outcome": "completed", "reason": null})).await;
+        let token = r["confirm"]["token"].as_str().unwrap_or_else(|| panic!("flight {n}: {r}")).to_string();
+        let r = lead.request(json!({"type": "confirm", "token": token, "reason": null})).await;
+        assert_eq!(r["status"], "ok", "flight {n}: {r}");
+
+        let fleet = lead.request(json!({"type": "get_fleet"})).await;
+        let a = sw1(&fleet);
+        assert_eq!(a["flights"], n, "flight {n}");
+        let airframe = item(&a, "airframe_inspection");
+        if done_after.is_none() && airframe["due"] == false {
+            assert_eq!(a["state"], "ready", "flight {n}: {a}");
+        }
+        // Once the inspection is due, maintenance marks it done.
+        if done_after.is_none() && airframe["due"] == true {
+            assert!(n <= FLIGHTS / 2, "due only after flight {n}: {airframe}");
+            assert_eq!(a["state"], "check_required", "flight {n}: {a}");
+            assert!(a["reasons"][0].as_str().unwrap().starts_with("Airframe inspection due"), "{a}");
+            let r = lead.request(json!({"type": "maintenance_done", "aircraft": "SW-01", "item": "airframe_inspection", "note": "ok"})).await;
+            assert_eq!(r["status"], "fleet", "{r}");
+            let a = sw1(&r);
+            assert_eq!(item(&a, "airframe_inspection")["used"], 0.0, "{a}");
+            assert_eq!(a["state"], "ready", "{a}");
+            done_after = Some((n, a["hours"].as_f64().unwrap()));
+        }
+    }
+    let (marked, hours_then) = done_after.expect("the inspection was marked done");
+
+    // Hours are the sum of take-off to landing over the 20 records.
+    let list = lead.request(json!({"type": "list_records"})).await;
+    let ids: Vec<String> = list["records"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), FLIGHTS);
+    let mut total_ms = 0u64;
+    let mut after_ms = 0u64;
+    let mut takeoffs = Vec::new();
+    for id in &ids {
+        let rec = lead.request(json!({"type": "get_record", "record_id": id})).await["record"].clone();
+        let (t, l) = (rec["takeoff_utc_ms"].as_u64().unwrap(), rec["landing_utc_ms"].as_u64().unwrap());
+        assert!(l > t, "{id}: landing after take-off");
+        total_ms += l - t;
+        takeoffs.push((t, l - t));
+    }
+    takeoffs.sort();
+    for (_, d) in &takeoffs[marked..] {
+        after_ms += d;
+    }
+    let fleet = lead.request(json!({"type": "get_fleet"})).await;
+    let a = sw1(&fleet);
+    assert_eq!(a["flights"], FLIGHTS);
+    let hours = a["hours"].as_f64().unwrap();
+    assert!((hours - total_ms as f64 / 3.6e6).abs() < 1e-5, "{hours} h vs {total_ms} ms");
+    assert!(hours > hours_then);
+    // The inspection counts only the flights since it was marked done; motors count them all.
+    let airframe = item(&a, "airframe_inspection");
+    assert!((airframe["used"].as_f64().unwrap() - after_ms as f64 / 3.6e6).abs() < 1e-5, "{airframe}");
+    assert!((item(&a, "motors")["used"].as_f64().unwrap() - hours).abs() < 1e-5);
+    assert_eq!((airframe["due"].as_bool(), a["state"].as_str()), (Some(true), Some("check_required")), "{a}");
+    // Ten cycles each: both batteries at their limit.
+    for id in ["1", "2"] {
+        let b = fleet["batteries"].as_array().unwrap().iter().find(|b| b["id"] == id).unwrap().clone();
+        assert_eq!((b["cycles"].as_u64(), b["max_cycles"].as_u64(), b["due"].as_bool()), (Some(10), Some(10), Some(true)), "{b}");
+    }
+    let audit = audit_lines(&core);
+    assert_eq!(audit.iter().filter(|e| e["kind"] == "maintenance_done").count(), 1);
+}
