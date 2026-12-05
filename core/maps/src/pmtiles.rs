@@ -11,7 +11,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::Mutex;
 
 pub const HEADER_LEN: usize = 127;
 /// The header and the root directory must fit in the first 16 KiB.
@@ -212,7 +211,7 @@ fn decode_dir(b: &[u8]) -> Result<Vec<Entry>, String> {
     for i in 0..n {
         let v = get_varint(b, &mut pos)?;
         entries[i].offset = if v == 0 && i > 0 {
-            entries[i - 1].offset + u64::from(entries[i - 1].length)
+            entries[i - 1].offset.checked_add(u64::from(entries[i - 1].length)).ok_or("offset overflow")?
         } else if v == 0 {
             return Err("first entry has no offset".into());
         } else {
@@ -285,6 +284,9 @@ fn parse_header(b: &[u8]) -> Result<Header, String> {
         return Err("compressed tiles are not supported; rebuild with skywin-maps".into());
     }
     let tile_type = TileType::from_code(b[99]).ok_or_else(|| format!("tile type {} is not a raster image", b[99]))?;
+    if b[100] > b[101] || b[101] > MAX_ZOOM {
+        return Err(format!("zooms {} to {} are not valid (at most {MAX_ZOOM})", b[100], b[101]));
+    }
     Ok(Header {
         root: (u(0), u(1)),
         metadata: (u(2), u(3)),
@@ -421,7 +423,7 @@ pub fn write(path: &Path, tile_type: TileType, tiles: Vec<(u8, u32, u32, Vec<u8>
 /// An archive open for reading. The root directory is held in memory; leaves and tiles are
 /// read from the file when asked for.
 pub struct Reader {
-    file: Mutex<std::fs::File>,
+    file: std::fs::File,
     pub header: Header,
     root: Vec<Entry>,
     pub metadata: serde_json::Value,
@@ -455,14 +457,28 @@ impl Reader {
         let root = decode_dir(&read(&mut file, header.root)?).map_err(|e| format!("{}: root directory: {e}", path.display()))?;
         let meta = read(&mut file, header.metadata)?;
         let metadata = if meta.is_empty() { serde_json::Value::Null } else { serde_json::from_slice(&meta).map_err(|e| format!("{}: metadata: {e}", path.display()))? };
-        Ok(Self { file: Mutex::new(file), header, root, metadata })
+        Ok(Self { file, header, root, metadata })
     }
 
-    fn read_at(&self, at: u64, n: u64) -> Result<Vec<u8>, String> {
-        let mut f = self.file.lock().expect("reader lock");
+    /// `n` bytes at `at`, which must lie inside `section` (offset, length) of the file.
+    /// Positional reads, so tile reads for one area run in parallel.
+    fn read_at(&self, section: (u64, u64), at: u64, n: u64) -> Result<Vec<u8>, String> {
+        let end = at.checked_add(n).ok_or("entry outside the archive")?;
+        if at < section.0 || end > section.0 + section.1 {
+            return Err("entry outside its section of the archive".into());
+        }
         let mut b = vec![0u8; n as usize];
-        f.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
-        f.read_exact(&mut b).map_err(|e| e.to_string())?;
+        let mut done = 0;
+        while done < b.len() {
+            #[cfg(windows)]
+            let got = std::os::windows::fs::FileExt::seek_read(&self.file, &mut b[done..], at + done as u64);
+            #[cfg(unix)]
+            let got = std::os::unix::fs::FileExt::read_at(&self.file, &mut b[done..], at + done as u64);
+            match got.map_err(|e| e.to_string())? {
+                0 => return Err("archive ends early".into()),
+                k => done += k,
+            }
+        }
         Ok(b)
     }
 
@@ -478,11 +494,15 @@ impl Reader {
             };
             let e = dir[i];
             if e.run_length == 0 {
-                let leaf = self.read_at(self.header.leaves.0 + e.offset, e.length.into())?;
+                let at = self.header.leaves.0.checked_add(e.offset).ok_or("leaf outside the archive")?;
+                let leaf = self.read_at(self.header.leaves, at, e.length.into())?;
                 dir = std::borrow::Cow::Owned(decode_dir(&leaf)?);
                 continue;
             }
-            return Ok((id < e.tile_id + u64::from(e.run_length)).then_some((self.header.data.0 + e.offset, e.length)));
+            if id >= e.tile_id.saturating_add(u64::from(e.run_length)) {
+                return Ok(None);
+            }
+            return Ok(Some((self.header.data.0.checked_add(e.offset).ok_or("tile outside the archive")?, e.length)));
         }
         Err("leaf directories nested too deep".into())
     }
@@ -494,7 +514,7 @@ impl Reader {
         }
         let Some(id) = tile_id(z, x, y) else { return Ok(None) };
         match self.locate(id)? {
-            Some((at, n)) => self.read_at(at, n.into()).map(Some),
+            Some((at, n)) => self.read_at(self.header.data, at, n.into()).map(Some),
             None => Ok(None),
         }
     }

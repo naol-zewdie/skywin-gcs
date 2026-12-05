@@ -87,22 +87,41 @@ fn metres(v: impl Into<f64>) -> Text {
     Text::lit(format!("{:.0} m", v.into()))
 }
 
-/// Points along the flown legs (waypoints, not the climb at home), each with its height above
-/// home: every waypoint and points in between at most [`SAMPLE_M`] apart.
+/// Points along the whole flown path, each with its height above home: from the take-off
+/// point (at its altitude, not the climb itself) through every waypoint, then the return home
+/// (or to a landing point) at the last altitude flown, and points in between at most
+/// [`SAMPLE_M`] apart. PX4's return never flies lower than the altitude it starts from, so the
+/// last altitude is a lower bound for that leg. The final descent is not sampled.
 fn route_samples(plan: &MissionPlan) -> Vec<(f64, f64, f64)> {
-    let wps: Vec<_> = plan.items.iter().filter(|i| i.kind == ItemKind::Waypoint).collect();
-    let mut out = Vec::new();
-    for (i, w) in wps.iter().enumerate() {
-        if i > 0 {
-            let p = wps[i - 1];
-            let d = crate::generate::dist_m([p.lat, p.lon], [w.lat, w.lon]);
+    let mut out: Vec<(f64, f64, f64)> = Vec::new();
+    let mut home: Option<(f64, f64)> = None;
+    let leg_to = |out: &mut Vec<(f64, f64, f64)>, to: (f64, f64, f64)| {
+        if let Some(&(la, lo, alt)) = out.last() {
+            let d = crate::generate::dist_m([la, lo], [to.0, to.1]);
             let n = (d / SAMPLE_M).ceil().max(1.0) as usize;
             for k in 1..n {
                 let f = k as f64 / n as f64;
-                out.push((p.lat + (w.lat - p.lat) * f, p.lon + (w.lon - p.lon) * f, f64::from(p.alt_rel_m) + f64::from(w.alt_rel_m - p.alt_rel_m) * f));
+                out.push((la + (to.0 - la) * f, lo + (to.1 - lo) * f, alt + (to.2 - alt) * f));
             }
         }
-        out.push((w.lat, w.lon, f64::from(w.alt_rel_m)));
+        out.push(to);
+    };
+    for it in &plan.items {
+        let here = (it.lat, it.lon, f64::from(it.alt_rel_m));
+        match it.kind {
+            ItemKind::Takeoff => {
+                home.get_or_insert((it.lat, it.lon));
+                leg_to(&mut out, here);
+            }
+            ItemKind::Waypoint => leg_to(&mut out, here),
+            ItemKind::Land | ItemKind::ReturnToLaunch => {
+                let to = if it.kind == ItemKind::Land { Some((it.lat, it.lon)) } else { home };
+                if let (Some((la, lo)), Some(&(_, _, alt))) = (to, out.last()) {
+                    leg_to(&mut out, (la, lo, alt));
+                }
+            }
+            _ => {}
+        }
     }
     out
 }
@@ -365,5 +384,36 @@ mod tests {
         let (s, d) = status(&validate(&low, Some(&HOME), Some(90.0), &Limits::default(), &Half), "Terrain clearance");
         assert_eq!(s, CheckStatus::Unknown);
         assert!(d.starts_with("no elevation for"), "{d}");
+    }
+
+    #[test]
+    fn the_legs_out_from_home_and_back_are_checked_too() {
+        let g = TestGround { with_map: true, with_elevation: true };
+        // Home is east of the 100 m wall. The corridor itself is west of it, 40 m above level
+        // ground, but the aircraft crosses the wall on the way out and back.
+        let home = Home { lat: 8.98, lon: 38.757, alt_amsl_m: 2455.0 };
+        let take_off = MissionItem { kind: ItemKind::Takeoff, lat: home.lat, lon: home.lon, alt_rel_m: 30.0, param: 0.0 };
+        let rtl = MissionItem { kind: ItemKind::ReturnToLaunch, lat: 0.0, lon: 0.0, alt_rel_m: 0.0, param: 0.0 };
+        let corridor = |out: Vec<MissionItem>| {
+            let mut items = vec![take_off.clone()];
+            items.extend(out);
+            items.push(rtl.clone());
+            plan(items)
+        };
+        // Take-off to 30 m, then down to the corridor at -60 m above home (40 m over the lower
+        // ground): the descent crosses the wall too low.
+        let p = corridor(vec![wp(8.98, 38.750, -60.0), wp(8.981, 38.750, -60.0)]);
+        let (s, d) = status(&validate(&p, Some(&home), Some(90.0), &Limits::default(), &g), "Terrain clearance");
+        assert_eq!(s, CheckStatus::Fail, "{d}");
+        // The return leg alone: the corridor is reached high, but home is flown back to at the
+        // last altitude, which is under the wall.
+        let p = corridor(vec![wp(8.98, 38.750, 30.0), wp(8.981, 38.750, -60.0)]);
+        let (s, d) = status(&validate(&p, Some(&home), Some(90.0), &Limits::default(), &g), "Terrain clearance");
+        assert_eq!(s, CheckStatus::Fail, "{d}");
+        // High enough all the way: passes, and the return leg is part of the map check.
+        let p = corridor(vec![wp(8.98, 38.750, 30.0), wp(8.981, 38.750, 30.0)]);
+        let r = validate(&p, Some(&home), Some(90.0), &Limits::default(), &g);
+        assert_eq!(status(&r, "Terrain clearance").0, CheckStatus::Pass);
+        assert_eq!(status(&r, "Offline map").0, CheckStatus::Pass);
     }
 }

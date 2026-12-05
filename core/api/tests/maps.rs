@@ -82,6 +82,8 @@ async fn installed_maps_are_served_and_used_to_validate_missions() {
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["content-type"], "image/png");
     assert!(r.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    // Stations add the version as a query, so a new version is never served from their cache.
+    assert_eq!(reqwest::get(format!("http://{}/maps/demo/16/{x}/{y}?v=1.0.0", core.addr)).await.unwrap().status(), 200);
     for missing in [format!("16/{}/{y}", x + 50), format!("13/{}/{}", x / 8, y / 8)] {
         assert_eq!(reqwest::get(format!("http://{}/maps/demo/{missing}", core.addr)).await.unwrap().status(), 404, "{missing}");
     }

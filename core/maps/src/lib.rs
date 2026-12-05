@@ -206,6 +206,9 @@ fn read_info(files: &Path) -> Result<MapInfo, String> {
     if !valid_area_id(&info.area) {
         return Err(format!("{}: bad area id {:?}", p.display(), info.area));
     }
+    if info.min_zoom > info.max_zoom || info.max_zoom > pmtiles::MAX_ZOOM || !(info.min_zoom..=info.max_zoom).contains(&info.coverage_zoom) {
+        return Err(format!("{}: zooms {}–{} (coverage {}) are not valid", p.display(), info.min_zoom, info.max_zoom, info.coverage_zoom));
+    }
     Ok(info)
 }
 

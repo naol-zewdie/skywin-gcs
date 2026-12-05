@@ -290,16 +290,28 @@ export function MapView({
   }, [theme, online, ready]);
 
   // Offline areas: one raster source and layer each, under the overlays. Tiles come from the
-  // core (installed areas change only with a core restart, so this runs once per hello).
+  // core. Installed areas change only with a core restart, so this runs once per hello. An
+  // area whose version changed (an update or a rollback) is replaced, and one no longer
+  // installed is removed. The version is in the tile URL, so cached tiles of another version
+  // are never shown.
+  const shownAreas = useRef(new Map<string, string>());
   useEffect(() => {
     const m = map.current;
     if (!m || !ready) return;
+    const want = new Map(areas.map((a) => [`offline-${a.area}`, a.version]));
+    for (const [id, version] of shownAreas.current) {
+      if (want.get(id) === version) continue;
+      if (m.getLayer(id)) m.removeLayer(id);
+      if (m.getSource(id)) m.removeSource(id);
+      shownAreas.current.delete(id);
+    }
     for (const a of areas) {
       const id = `offline-${a.area}`;
-      if (m.getSource(id)) continue;
+      if (shownAreas.current.has(id)) continue;
+      shownAreas.current.set(id, a.version);
       m.addSource(id, {
         type: "raster",
-        tiles: [`${location.origin}/maps/${encodeURIComponent(a.area)}/{z}/{x}/{y}`],
+        tiles: [`${location.origin}/maps/${encodeURIComponent(a.area)}/{z}/{x}/{y}?v=${encodeURIComponent(a.version)}`],
         tileSize: 256,
         minzoom: a.min_zoom,
         maxzoom: a.max_zoom,
