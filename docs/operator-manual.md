@@ -205,8 +205,9 @@ A new operator completes these on the simulator (`scripts\demo.ps1`) before a su
 3. Take command, hand over to a second station, take over as commander (tier 3).
 4. Plan an area survey, run the full checklist including an override, fly, land, close the
    record and read it.
-5. React to injected faults with `linkfault`: link degraded, link down, backup link. Name what
-   PX4 will do before it does it.
+5. React to injected faults: start the demo with `scripts\demo.ps1 -Trial` and have the
+   instructor type them in the simulator window (`link 0 down`, `gps off`, `battery 20`,
+   `mute on`), or use `linkfault` for a degraded link. Name what PX4 will do before it does it.
 6. React to battery low and critical alerts.
 7. Payload: geolocate a point, mark it, bookmark a moment.
 8. Explain when force disarm and flight termination are justified.

@@ -22,6 +22,10 @@ Phase 6: hardening.
   core stays in SI; figures in core-written text keep their SI value with the converted one
   added.
 - The core holds a lock on its data folder: a second core on the same data is refused.
+- Ready for the people-side of the gate: the operator trial protocol with injected faults and
+  run sheets (`docs/operator-trial.md`, `scripts\demo.ps1 -Trial` for the supervisor's fault
+  console), the Amharic review sheet (`npm --prefix clients run am-review`) and the sign-off
+  form (`docs/sign-off.md`).
 - Phase 5 follow-ups: gimbal yaw frame from the gimbal's flags; roll about the boresight in
   geolocation; several aircraft with payloads at one station.
 

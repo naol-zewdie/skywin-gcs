@@ -10,8 +10,12 @@
 #
 # -Ops connects the station to the operations-server demo (scripts/ops-demo.ps1, which must be
 # running): it syncs there and streams its live view to the Live page.
+#
+# -Trial opens the simulator in its own console for the trial supervisor
+# (docs/operator-trial.md), who types faults there: gps off|on, ekf off|on, battery <pct>|auto,
+# link 0|1 down|up (0 is the radio, 1 the backup), mute on|off (commands go unanswered), status.
 
-param([switch]$Video, [switch]$Ops)
+param([switch]$Video, [switch]$Ops, [switch]$Trial)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -79,7 +83,9 @@ if ($extra) {
   $coreArgs = @("--config", $cfg, "serve")
 }
 
-$sim = Start-Process -FilePath ".\target\debug\px4sim.exe" -ArgumentList $simArgs -PassThru -WindowStyle Hidden
+$simWindow = if ($Trial) { "Normal" } else { "Hidden" }
+$sim = Start-Process -FilePath ".\target\debug\px4sim.exe" -ArgumentList $simArgs -PassThru -WindowStyle $simWindow
+if ($Trial) { Write-Host "Trial: type faults in the px4sim window (gps off, battery 20, link 0 down, mute on, status)." }
 try {
   & ".\target\debug\skywin-core.exe" @coreArgs
 } finally {
