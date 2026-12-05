@@ -11,7 +11,7 @@ use expr::{Expr, Value, Vars};
 use serde::Deserialize;
 use skywin_proto::api::{
     AircraftState, CheckStatus, LandedState, LinkRole, LinkState, LinkStatus, MissionOutcome, MissionType, PhaseState,
-    ProcedureInfo, Role, RunState, StepKind, StepState, StepStatus,
+    ProcedureInfo, Role, RunState, StepKind, StepState, StepStatus, Text,
 };
 use std::path::Path;
 
@@ -391,7 +391,7 @@ impl Run {
     /// May `command` (e.g. "arm", "takeoff") be sent now? Every phase that gates it must be
     /// unlocked, and each of its steps passed or overridden; automatic checks are evaluated
     /// again at this moment, so a value that has since dropped below its limit blocks launch.
-    pub fn gate(&self, command: &str, vars: &Vars) -> Result<(), String> {
+    pub fn gate(&self, command: &str, vars: &Vars) -> Result<(), Text> {
         if self.closed {
             return Ok(());
         }
@@ -401,7 +401,7 @@ impl Run {
             }
             if !self.unlocked(pi) {
                 let first = (0..pi).find(|j| !self.phase_complete(*j)).map(|j| self.def.phases[j].name.clone()).unwrap_or_default();
-                return Err(format!("launch gate: {first} is not finished"));
+                return Err(Text::new("launch gate: {phase} is not finished").var("phase", first));
             }
             for (i, s) in self.steps.iter().enumerate().filter(|(_, s)| s.phase == p.id) {
                 if s.status == StepStatus::Overridden {
@@ -410,10 +410,10 @@ impl Run {
                 if let Some(e) = &self.checks[i] {
                     let (st, detail) = e.eval(vars);
                     if st != CheckStatus::Pass {
-                        return Err(format!("launch gate: {} ({detail})", s.text));
+                        return Err(Text::new("launch gate: {step} ({detail})").var("step", s.text.as_str()).var("detail", detail));
                     }
                 } else if !done(s) {
-                    return Err(format!("launch gate: {} is not done", s.text));
+                    return Err(Text::new("launch gate: {step} is not done").var("step", s.text.as_str()));
                 }
             }
         }
@@ -562,9 +562,9 @@ mod tests {
     fn launch_gate_blocks_arm_until_ready() {
         let mut r = run();
         let v = good_vars();
-        assert!(r.gate("arm", &v).unwrap_err().contains("Pre-flight is not finished"));
+        assert!(r.gate("arm", &v).unwrap_err().render().contains("Pre-flight is not finished"));
         finish_until_launch(&mut r);
-        assert!(r.gate("arm", &v).unwrap_err().contains("Launch area clear"), "manual step still open");
+        assert!(r.gate("arm", &v).unwrap_err().render().contains("Launch area clear"), "manual step still open");
         r.complete("clear", &who(&[Role::Pilot]), None, None, 0).unwrap();
         r.evaluate(&v, 0);
         assert!(r.gate("arm", &v).is_ok());
@@ -572,7 +572,7 @@ mod tests {
         // Battery drops after the checks passed: the gate re-evaluates and blocks.
         let mut low = v.clone();
         low.insert("battery_pct".into(), Value::Num(80.0));
-        assert!(r.gate("takeoff", &low).unwrap_err().contains("Battery at 90%"));
+        assert!(r.gate("takeoff", &low).unwrap_err().render().contains("Battery at 90%"));
         // A commander override lets it through, and is recorded.
         assert!(r.override_step("battery", &who(&[Role::Pilot]), "short hop", 0).is_err());
         let s = r.override_step("battery", &who(&[Role::Commander]), "short hop to the next field", 0).unwrap();

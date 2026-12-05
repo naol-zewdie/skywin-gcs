@@ -3,5 +3,6 @@ import type { Alert } from "./Alert";
 import type { LogEntry } from "./LogEntry";
 import type { Reply } from "./Reply";
 import type { Snapshot } from "./Snapshot";
+import type { Text } from "./Text";
 
-export type ServerMsg = { "type": "hello", schema_version: number, core_version: string, station_name: string, } | { "type": "reply", req_id: number, reply: Reply, } | { "type": "snapshot", snapshot: Snapshot, } | { "type": "alerts", alerts: Array<Alert>, log: Array<LogEntry>, } | { "type": "notice", level: number, text: string, };
+export type ServerMsg = { "type": "hello", schema_version: number, core_version: string, station_name: string, } | { "type": "reply", req_id: number, reply: Reply, } | { "type": "snapshot", snapshot: Snapshot, } | { "type": "alerts", alerts: Array<Alert>, log: Array<LogEntry>, } | { "type": "notice", level: number, text: string, text_tr: Text | null, };

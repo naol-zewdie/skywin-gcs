@@ -5,7 +5,7 @@
 use crate::geo::{mul, rotation, Camera, Footprint, Lla, Uncertainty};
 use crate::klv::Klv;
 use serde::Serialize;
-use skywin_proto::api::AircraftState;
+use skywin_proto::api::{AircraftState, GimbalYawFrame};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,16 +55,20 @@ impl Pose {
     }
 
     /// The pose from telemetry. The gimbal is taken as stabilised: its pitch is measured from
-    /// the horizon and its yaw from the aircraft nose, as `GimbalState` reports them. `None`
-    /// when position, attitude or gimbal angles are missing or stale.
+    /// the horizon, and its yaw from the aircraft nose or from north, as its flags say
+    /// (`GimbalState::yaw_frame`). `None` when position, attitude, gimbal angles or the yaw
+    /// frame are missing or stale.
     pub fn from_telemetry(a: &AircraftState, optics: Optics) -> Option<Self> {
         let g = a.gimbal.as_ref()?;
         if a.position.stale || a.attitude.stale || g.freshness.stale || a.position.age_ms.is_none() || g.freshness.age_ms.is_none() {
             return None;
         }
         let pos = Lla { lat: a.lat?, lon: a.lon?, alt_m: a.alt_amsl_m? as f64 };
-        let heading = a.yaw_deg.or(a.heading_deg)? as f64;
-        let to_ned = rotation(heading + g.yaw_deg? as f64, g.pitch_deg? as f64, 0.0);
+        let azimuth = match g.yaw_frame? {
+            GimbalYawFrame::Vehicle => a.yaw_deg.or(a.heading_deg)? as f64 + g.yaw_deg? as f64,
+            GimbalYawFrame::Earth => g.yaw_deg? as f64,
+        };
+        let to_ned = rotation(azimuth, g.pitch_deg? as f64, 0.0);
         Some(Self {
             camera: Camera { pos, to_ned, hfov_deg: optics.hfov_deg, vfov_deg: optics.vfov_deg, sigma: TELEMETRY_SIGMA },
             source: PoseSource::Telemetry,
@@ -113,7 +117,13 @@ mod tests {
             lon: Some(38.75),
             alt_amsl_m: Some(2500.0),
             yaw_deg: Some(90.0),
-            gimbal: Some(GimbalState { pitch_deg: Some(-45.0), yaw_deg: Some(0.0), freshness: FRESH, ..Default::default() }),
+            gimbal: Some(GimbalState {
+                pitch_deg: Some(-45.0),
+                yaw_deg: Some(0.0),
+                yaw_frame: Some(GimbalYawFrame::Vehicle),
+                freshness: FRESH,
+                ..Default::default()
+            }),
             ..Default::default()
         }
     }
@@ -158,6 +168,26 @@ mod tests {
         let mut a = aircraft();
         a.gimbal.as_mut().unwrap().freshness = Freshness { age_ms: None, stale: false };
         assert!(Pose::from_telemetry(&a, OPTICS).is_none(), "never received");
+    }
+
+    #[test]
+    fn gimbal_yaw_in_earth_frame_ignores_the_heading() {
+        let g = Flat { elevation_m: 2000.0, sigma_m: 0.0 };
+        // Vehicle frame: 0° from the nose of an aircraft heading east looks east.
+        let east = Pose::from_telemetry(&aircraft(), OPTICS).unwrap().camera.intersect(0.5, 0.5, &g).unwrap();
+        assert!(east.lon > 38.75 + 0.004 && (east.lat - 8.98).abs() < 1e-5, "{east:?}");
+        // Earth frame: 0° is north whatever the heading.
+        let mut a = aircraft();
+        a.gimbal.as_mut().unwrap().yaw_frame = Some(GimbalYawFrame::Earth);
+        let north = Pose::from_telemetry(&a, OPTICS).unwrap().camera.intersect(0.5, 0.5, &g).unwrap();
+        assert!(north.lat > 8.98 + 0.004 && (north.lon - 38.75).abs() < 1e-5, "{north:?}");
+        // The earth-frame pose does not need the aircraft heading.
+        a.yaw_deg = None;
+        a.heading_deg = None;
+        assert!(Pose::from_telemetry(&a, OPTICS).is_some());
+        // Contradicting flags: no pose rather than a guess.
+        a.gimbal.as_mut().unwrap().yaw_frame = None;
+        assert!(Pose::from_telemetry(&a, OPTICS).is_none());
     }
 
     #[test]

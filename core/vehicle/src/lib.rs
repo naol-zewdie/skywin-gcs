@@ -6,7 +6,7 @@
 use serde::Deserialize;
 use skywin_links::Inbound;
 use skywin_proto::api::{
-    AircraftState, FlightMode, Freshness, GimbalState, Home, LandedState, SensorHealth,
+    AircraftState, FlightMode, Freshness, GimbalState, GimbalYawFrame, Home, LandedState, SensorHealth,
 };
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::{px4, MavMessage};
@@ -109,8 +109,10 @@ pub struct Vehicle {
     pub camera_triggers: Option<u32>,
 
     gimbal_at: Option<Instant>,
-    /// Gimbal pitch / yaw in degrees (yaw relative to the nose).
+    /// Gimbal pitch / yaw in degrees, yaw in the frame of `gimbal_frame`.
     pub gimbal: Option<(f32, f32)>,
+    /// The frame of the gimbal's yaw, from its flags; `None` when the flags contradict.
+    pub gimbal_frame: Option<GimbalYawFrame>,
     pub recording: bool,
     /// Images reported by the camera (CAMERA_IMAGE_CAPTURED).
     pub photos: u32,
@@ -156,6 +158,23 @@ pub fn gimbal_angles(q: [f32; 4]) -> (f32, f32) {
     let pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin();
     let yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
     (pitch.to_degrees(), yaw.to_degrees())
+}
+
+/// The frame of a gimbal's yaw from GIMBAL_DEVICE_FLAGS (message GIMBAL_DEVICE_ATTITUDE_STATUS):
+/// YAW_IN_VEHICLE_FRAME (32) or YAW_IN_EARTH_FRAME (64); with neither, for older gimbals,
+/// YAW_LOCK (16) means earth frame and its absence vehicle frame. Both set is not allowed by
+/// the standard: unknown, never a guess.
+pub fn gimbal_yaw_frame(flags: u16) -> Option<GimbalYawFrame> {
+    const YAW_LOCK: u16 = 16;
+    const IN_VEHICLE: u16 = 32;
+    const IN_EARTH: u16 = 64;
+    match (flags & IN_VEHICLE != 0, flags & IN_EARTH != 0) {
+        (true, true) => None,
+        (true, false) => Some(GimbalYawFrame::Vehicle),
+        (false, true) => Some(GimbalYawFrame::Earth),
+        (false, false) if flags & YAW_LOCK != 0 => Some(GimbalYawFrame::Earth),
+        (false, false) => Some(GimbalYawFrame::Vehicle),
+    }
 }
 
 /// "1.14.3" from AUTOPILOT_VERSION.flight_sw_version.
@@ -366,6 +385,7 @@ impl Vehicle {
             MavMessage::GIMBAL_DEVICE_ATTITUDE_STATUS(g) => {
                 self.gimbal_at = Some(now);
                 self.gimbal = Some(gimbal_angles(g.q));
+                self.gimbal_frame = gimbal_yaw_frame(g.flags.bits());
             }
             MavMessage::CAMERA_CAPTURE_STATUS(c) => {
                 self.recording = c.video_status == 1;
@@ -465,11 +485,13 @@ impl Vehicle {
             gimbal: self.gimbal_at.map(|_| GimbalState {
                 pitch_deg: self.gimbal.map(|g| g.0),
                 yaw_deg: self.gimbal.map(|g| g.1),
+                yaw_frame: self.gimbal_frame,
                 recording: self.recording,
                 photos: self.photos,
                 freshness: age(self.gimbal_at, now, stale.attitude_ms * 2),
             }),
             // Filled by the core from its video ingest.
+            signing: None,
             video: None,
         }
     }
@@ -536,7 +558,7 @@ mod tests {
 
     fn inbound(sys: u8, comp: u8, msg: MavMessage, at: Instant) -> Inbound {
         let f = decode_datagram(&encode(sys, comp, 0, &msg)).remove(0);
-        Inbound { link: "radio".into(), frame: f, at }
+        Inbound { link: "radio".into(), frame: f, at, promoted: None }
     }
 
     fn hb(custom_mode: u32, armed: bool) -> MavMessage {
@@ -643,6 +665,17 @@ mod tests {
         let q = [hy.cos() * hp.cos(), -hy.sin() * hp.sin(), hy.cos() * hp.sin(), hy.sin() * hp.cos()];
         let (p, y) = gimbal_angles(q);
         assert!((p + 30.0).abs() < 0.1 && (y - 45.0).abs() < 0.1, "{p} {y}");
+    }
+
+    #[test]
+    fn gimbal_yaw_frame_from_flags() {
+        assert_eq!(gimbal_yaw_frame(0), Some(GimbalYawFrame::Vehicle), "no flags: legacy vehicle frame");
+        assert_eq!(gimbal_yaw_frame(16), Some(GimbalYawFrame::Earth), "legacy yaw lock: earth frame");
+        assert_eq!(gimbal_yaw_frame(32), Some(GimbalYawFrame::Vehicle));
+        assert_eq!(gimbal_yaw_frame(32 | 16), Some(GimbalYawFrame::Vehicle), "explicit frame wins over yaw lock");
+        assert_eq!(gimbal_yaw_frame(64), Some(GimbalYawFrame::Earth));
+        assert_eq!(gimbal_yaw_frame(64 | 4), Some(GimbalYawFrame::Earth));
+        assert_eq!(gimbal_yaw_frame(32 | 64), None, "contradicting flags: unknown");
     }
 
     #[test]

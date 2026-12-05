@@ -4,6 +4,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ConfirmRequest } from "../schema/ConfirmRequest";
 import { Icon } from "./Icon";
+import { annotateSI } from "../units";
+import { t, tr } from "../i18n";
 
 export interface PendingConfirm {
   title: string;
@@ -34,8 +36,8 @@ export function ConfirmDialog({
   const reasonOk = !c.reason_required || reason.trim().length >= 3;
 
   useEffect(() => {
-    const t = setInterval(() => setLeft(Math.max(0, c.expires_in_ms - (Date.now() - pending.receivedAt))), 250);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setLeft(Math.max(0, c.expires_in_ms - (Date.now() - pending.receivedAt))), 250);
+    return () => clearInterval(timer);
   }, [c.expires_in_ms, pending.receivedAt]);
 
   useEffect(() => {
@@ -72,27 +74,27 @@ export function ConfirmDialog({
       <div className={`modal ${tier3 ? "tier3" : ""}`} role="dialog" aria-modal="true" aria-labelledby="confirm-title">
         <div className="modal-head">
           <h2 id="confirm-title">{pending.title}</h2>
-          <span className={`tag ${tier3 ? "tag-crit" : ""}`}>Tier {c.tier}</span>
+          <span className={`tag ${tier3 ? "tag-crit" : ""}`}>{t("Tier {n}", { n: c.tier })}</span>
         </div>
-        <p className="modal-effect">{c.effect}</p>
+        <p className="modal-effect">{annotateSI(tr(c.effect_tr, c.effect))}</p>
         {c.warning && (
           <p className="modal-warning" role="alert">
             <Icon name="triangle" size={18} />
-            <span>{c.warning}</span>
+            <span>{annotateSI(tr(c.warning_tr, c.warning))}</span>
           </p>
         )}
         {c.reason_required && (
           <label className="field">
-            <span>Reason</span>
-            <small>Saved in the audit log and sent to commanders.</small>
+            <span>{t("Reason")}</span>
+            <small>{t("Saved in the audit log and sent to commanders.")}</small>
             <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} autoFocus />
           </label>
         )}
         {error && <p className="modal-error">{error}</p>}
         <div className="modal-actions">
-          <span className="modal-expiry num">{expired ? "Expired. Send the command again." : `Expires in ${Math.ceil(left / 1000)} s`}</span>
+          <span className="modal-expiry num">{expired ? t("Expired. Send the command again.") : t("Expires in {s} s", { s: Math.ceil(left / 1000) })}</span>
           <button className="btn" onClick={onCancel} disabled={busy}>
-            Cancel
+            {t("Cancel")}
           </button>
           {tier3 ? (
             <button
@@ -105,11 +107,11 @@ export function ConfirmDialog({
               onKeyUp={stopHold}
               style={{ ["--hold" as string]: `${hold * 100}%` }}
             >
-              <span>{busy ? "Sending…" : !reasonOk ? "Enter a reason first" : `Hold ${(c.hold_ms / 1000).toFixed(0)} s: ${pending.title}`}</span>
+              <span>{busy ? t("Sending…") : !reasonOk ? t("Enter a reason first") : t("Hold {s} s: {action}", { s: (c.hold_ms / 1000).toFixed(0), action: pending.title })}</span>
             </button>
           ) : (
             <button className="btn primary" onClick={() => onConfirm(null)} disabled={busy || expired} autoFocus>
-              {busy ? "Sending…" : pending.title}
+              {busy ? t("Sending…") : pending.title}
             </button>
           )}
         </div>

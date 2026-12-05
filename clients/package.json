@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "npm run dev -w pilot",
     "dev:ops": "npm run dev -w ops",
+    "am-review": "node scripts/am-review.mjs",
     "build": "npm run build -w pilot && npm run build -w ops",
     "test": "npm run test -w shared && npm run test -w pilot && npm run test -w ops",
     "typecheck": "npm run typecheck -w shared && npm run typecheck -w pilot && npm run typecheck -w ops"

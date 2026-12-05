@@ -4,9 +4,10 @@
 
 import { useState } from "react";
 import type { Bookmark } from "@skywin/shared";
-import { Icon, utcClock } from "@skywin/shared";
+import { t, tk, Icon, utcClock } from "@skywin/shared";
 
-const TAGS = ["Target", "Vehicle", "Person", "Structure", "Damage"];
+// Tags are stored in English (records and exports stay comparable); shown translated.
+const TAGS = [tk("Target"), tk("Vehicle"), tk("Person"), tk("Structure"), tk("Damage")];
 
 export function Bookmarks({
   bookmarks,
@@ -32,15 +33,15 @@ export function Bookmarks({
   const list = [...bookmarks].reverse();
 
   return (
-    <section className="rail-section" aria-label="Bookmarks">
+    <section className="rail-section" aria-label={t("Bookmarks")}>
       <div className="section-head">
-        <h3>Bookmarks</h3>
+        <h3>{t("Bookmarks")}</h3>
         {recording ? (
           <span className="rec small-text">
-            <span className="rec-dot" aria-hidden="true" /> In the recording
+            <span className="rec-dot" aria-hidden="true" /> {t("In the recording")}
           </span>
         ) : (
-          <span className="dim small-text">Not recording</span>
+          <span className="dim small-text">{t("Not recording")}</span>
         )}
       </div>
       {canAdd && (
@@ -51,17 +52,17 @@ export function Bookmarks({
             void add();
           }}
         >
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" maxLength={200} aria-label="Bookmark note" />
-          <div className="tag-chips" role="group" aria-label="Tag">
-            {TAGS.map((t) => (
-              <button key={t} type="button" className={`tag-chip ${tag === t ? "on" : ""}`} aria-pressed={tag === t} onClick={() => setTag(tag === t ? null : t)}>
-                {t}
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("Note (optional)")} maxLength={200} aria-label={t("Bookmark note")} />
+          <div className="tag-chips" role="group" aria-label={t("Tag")}>
+            {TAGS.map((tg) => (
+              <button key={tg} type="button" className={`tag-chip ${tag === tg ? "on" : ""}`} aria-pressed={tag === tg} onClick={() => setTag(tag === tg ? null : tg)}>
+                {t(tg)}
               </button>
             ))}
           </div>
           <div className="bookmark-actions">
             <button className="btn primary small" disabled={busy}>
-              <Icon name="pin" size={16} /> Bookmark
+              <Icon name="pin" size={16} /> {t("Bookmark")}
             </button>
             <span className="dim small-text">
               or press <kbd>B</kbd> anywhere
@@ -70,7 +71,7 @@ export function Bookmarks({
         </form>
       )}
       {list.length === 0 ? (
-        <p className="dim small-text">No bookmarks yet. Each one keeps the time, the frame and where the camera was looking.</p>
+        <p className="dim small-text">{t("No bookmarks yet. Each one keeps the time, the frame and where the camera was looking.")}</p>
       ) : (
         <ul className="rows bookmark-rows">
           {list.map((b) => (
@@ -78,10 +79,10 @@ export function Bookmarks({
               <span className="num bookmark-time">{utcClock(b.t_utc_ms)}</span>
               <div className="row-main">
                 <span className="row-title">
-                  {b.tag && <span className="tag-chip static">{b.tag}</span>} {b.note || <span className="dim">No note</span>}
+                  {b.tag && <span className="tag-chip static">{t(b.tag)}</span>} {b.note || <span className="dim">{t("No note")}</span>}
                 </span>
                 <span className="row-sub num">
-                  {b.center ? `${b.center.lat.toFixed(5)}, ${b.center.lon.toFixed(5)} ±${Math.round(b.center.accuracy_m)} m` : "No ground point"} · {b.by}
+                  {b.center ? `${b.center.lat.toFixed(5)}, ${b.center.lon.toFixed(5)} ±${Math.round(b.center.accuracy_m)} m` : t("No ground point")} · {b.by}
                 </span>
               </div>
             </li>

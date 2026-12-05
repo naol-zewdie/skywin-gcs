@@ -2,7 +2,9 @@
 // When attitude data is stale the horizon is frozen, hatched and labelled with its age.
 
 import type { AircraftState } from "../schema/AircraftState";
-import { age, num, heading as fmtHeading } from "../format";
+import { age, heading as fmtHeading } from "../format";
+import { altNum, altUnit, speedNum, speedUnit, vspeedNum, vspeedUnit } from "../units";
+import { t } from "../i18n";
 
 const W = 320;
 const H = 200;
@@ -19,7 +21,7 @@ export function Hud({ a }: { a: AircraftState | null }) {
   const climb = a?.climb_ms ?? null;
 
   return (
-    <svg className="hud" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Attitude indicator">
+    <svg className="hud" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t("Attitude indicator")}>
       <defs>
         <clipPath id="hud-clip">
           <rect x="0" y="0" width={W} height={H} rx="6" />
@@ -55,14 +57,14 @@ export function Hud({ a }: { a: AircraftState | null }) {
           {[-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60].map((d) => {
             const r = 78;
             const len = d % 30 === 0 ? 9 : 5;
-            const t = ((d - 90) * Math.PI) / 180;
+            const ang = ((d - 90) * Math.PI) / 180;
             return (
               <line
                 key={d}
-                x1={CX + r * Math.cos(t)}
-                y1={CY + r * Math.sin(t)}
-                x2={CX + (r - len) * Math.cos(t)}
-                y2={CY + (r - len) * Math.sin(t)}
+                x1={CX + r * Math.cos(ang)}
+                y1={CY + r * Math.sin(ang)}
+                x2={CX + (r - len) * Math.cos(ang)}
+                y2={CY + (r - len) * Math.sin(ang)}
               />
             );
           })}
@@ -85,7 +87,7 @@ export function Hud({ a }: { a: AircraftState | null }) {
             <rect x="0" y="0" width={W} height={H} fill="url(#hud-hatch)" />
             <rect x={CX - 92} y={CY - 14} width="184" height="24" rx="4" fill="rgba(0,0,0,0.75)" />
             <text x={CX} y={CY + 2.5} textAnchor="middle" fill="#fff" fontSize="11" fontWeight="600">
-              {a?.attitude.age_ms == null ? "No attitude data" : `Attitude ${age(a.attitude.age_ms)} old`}
+              {a?.attitude.age_ms == null ? t("No attitude data") : t("Attitude {age} old", { age: age(a.attitude.age_ms) })}
             </text>
           </g>
         )}
@@ -101,16 +103,16 @@ export function Hud({ a }: { a: AircraftState | null }) {
         {/* Speed (left) and altitude (right) */}
         <g className="hud-num" fontSize="12">
           <rect x="6" y={CY - 15} width="70" height="30" rx="3" fill="rgba(0,0,0,0.55)" />
-          <text x="12" y={CY - 3} fill="#bbb" fontSize="8">Speed m/s</text>
-          <text x="12" y={CY + 10} fill={hudStale ? "#999" : "#fff"} fontSize="13">{num(a?.groundspeed_ms, 1)}</text>
+          <text x="12" y={CY - 3} fill="#bbb" fontSize="8">{t("Speed")} {speedUnit()}</text>
+          <text x="12" y={CY + 10} fill={hudStale ? "#999" : "#fff"} fontSize="13">{speedNum(a?.groundspeed_ms, 1)}</text>
 
           <rect x={W - 82} y={CY - 15} width="76" height="30" rx="3" fill="rgba(0,0,0,0.55)" />
-          <text x={W - 76} y={CY - 3} fill="#bbb" fontSize="8">Altitude m</text>
-          <text x={W - 76} y={CY + 10} fill={posStale ? "#999" : "#fff"} fontSize="13">{num(a?.alt_rel_m, 1)}</text>
+          <text x={W - 76} y={CY - 3} fill="#bbb" fontSize="8">{t("Altitude")} {altUnit()}</text>
+          <text x={W - 76} y={CY + 10} fill={posStale ? "#999" : "#fff"} fontSize="13">{altNum(a?.alt_rel_m, 1)}</text>
 
           <rect x={W - 82} y={CY + 20} width="76" height="18" rx="3" fill="rgba(0,0,0,0.45)" />
           <text x={W - 76} y={CY + 33} fill={hudStale ? "#999" : "#fff"} fontSize="11">
-            {climb === null ? "Climb —" : `Climb ${climb >= 0 ? "+" : "−"}${Math.abs(climb).toFixed(1)}`}
+            {`${t("Climb")} ${vspeedNum(climb, 1)}${climb === null ? "" : ` ${vspeedUnit()}`}`}
           </text>
         </g>
       </g>

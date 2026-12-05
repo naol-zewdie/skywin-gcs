@@ -72,6 +72,33 @@ pub struct Video {
     terrain: Option<Box<dyn Terrain + Send + Sync>>,
 }
 
+/// `video:` as one payload (a map) or several (a list); absent or null is none.
+pub fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<VideoConfig>, D::Error> {
+    use serde::de::Error;
+    // Through a plain value, so a mistake in a field is reported as such.
+    match serde_yaml::Value::deserialize(d)? {
+        serde_yaml::Value::Null => Ok(vec![]),
+        v @ serde_yaml::Value::Sequence(_) => serde_yaml::from_value(v).map_err(D::Error::custom),
+        v => serde_yaml::from_value(v).map(|one| vec![one]).map_err(D::Error::custom),
+    }
+}
+
+/// Each payload valid, at most one per aircraft (an aircraft's footprint, recording and
+/// bookmarks come from one camera), and each on its own UDP port.
+pub fn validate_all(videos: &[VideoConfig]) -> anyhow::Result<()> {
+    for (i, v) in videos.iter().enumerate() {
+        v.validate()?;
+        if videos[..i].iter().any(|w| w.aircraft == v.aircraft) {
+            anyhow::bail!("video: aircraft {} has more than one payload; one video entry per aircraft", v.aircraft);
+        }
+        let port = |c: &VideoConfig| c.listen.parse::<std::net::SocketAddr>().ok().map(|a| a.port()).filter(|p| *p != 0);
+        if port(v).is_some() && videos[..i].iter().any(|w| port(w) == port(v)) {
+            anyhow::bail!("video: aircraft {} listens on a UDP port another payload already uses", v.aircraft);
+        }
+    }
+    Ok(())
+}
+
 impl VideoConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         self.listen.parse::<std::net::SocketAddr>().map_err(|e| anyhow::anyhow!("video.listen {}: {e}", self.listen))?;

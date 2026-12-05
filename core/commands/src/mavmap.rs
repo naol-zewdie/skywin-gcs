@@ -1,7 +1,7 @@
 //! Flight command -> MAVLink COMMAND_LONG for PX4 (the same commands QGroundControl's PX4
 //! plugin sends). Mode changes use MAV_CMD_DO_SET_MODE with PX4 custom modes.
 
-use skywin_proto::api::{FlightCommand, FlightMode, PayloadCommand};
+use skywin_proto::api::{FlightCommand, FlightMode, PayloadCommand, Text};
 use skywin_proto::mavlink::dialects::common::*;
 use skywin_proto::px4;
 use skywin_vehicle::Vehicle;
@@ -87,58 +87,58 @@ pub fn payload_to_mavlink(target: u8, cmd: &PayloadCommand) -> COMMAND_LONG_DATA
 }
 
 /// State rules the core applies before anything is sent.
-pub fn validate(cmd: &FlightCommand, v: &Vehicle) -> Result<(), String> {
+pub fn validate(cmd: &FlightCommand, v: &Vehicle) -> Result<(), Text> {
     match cmd {
-        FlightCommand::Disarm if v.airborne() => {
-            Err("the aircraft may be airborne: land first, or use Force disarm (tier 3)".into())
-        }
-        FlightCommand::Takeoff { altitude_m } if !(TAKEOFF_MIN_M..=TAKEOFF_MAX_M).contains(altitude_m) || altitude_m.is_nan() => {
-            Err(format!("take-off altitude must be {TAKEOFF_MIN_M}–{TAKEOFF_MAX_M} m above home"))
-        }
-        FlightCommand::Takeoff { .. } if v.armed != Some(true) => Err("arm the aircraft before take-off".into()),
-        FlightCommand::Arm if v.armed == Some(true) => Err("already armed".into()),
-        FlightCommand::SetMode { mode } if px4::encode(*mode).is_none() => Err(format!("mode {mode:?} cannot be commanded")),
+        FlightCommand::Disarm if v.airborne() => Err(Text::new("the aircraft may be airborne: land first, or use Force disarm (tier 3)")),
+        FlightCommand::Takeoff { altitude_m } if !(TAKEOFF_MIN_M..=TAKEOFF_MAX_M).contains(altitude_m) || altitude_m.is_nan() => Err(
+            Text::new("take-off altitude must be {min}–{max} above home").var("min", TAKEOFF_MIN_M.to_string()).var("max", format!("{TAKEOFF_MAX_M} m")),
+        ),
+        FlightCommand::Takeoff { .. } if v.armed != Some(true) => Err(Text::new("arm the aircraft before take-off")),
+        FlightCommand::Arm if v.armed == Some(true) => Err(Text::new("already armed")),
+        FlightCommand::SetMode { mode } if px4::encode(*mode).is_none() => Err(Text::new("mode {mode} cannot be commanded").var("mode", format!("{mode:?}"))),
         _ => Ok(()),
     }
 }
 
 /// Plain-language effect for the confirmation dialog, and the red warning for tier 3.
-pub fn effect(cmd: &FlightCommand, v: &Vehicle, name: &str) -> (String, Option<String>) {
+pub fn effect(cmd: &FlightCommand, v: &Vehicle, name: &str) -> (Text, Option<Text>) {
     let dist = v.distance_home_m().map(|d| if d >= 1000.0 { format!("{:.1} km", d / 1000.0) } else { format!("{d:.0} m") });
+    let e = |tpl: Text| tpl.var("name", name);
     match cmd {
-        FlightCommand::Arm => (format!("Arm the motors on {name}. Propellers may start spinning."), None),
-        FlightCommand::Disarm => (format!("Disarm the motors on {name}."), None),
-        FlightCommand::Takeoff { altitude_m } => {
-            (format!("{name} takes off, climbs to {altitude_m:.0} m above home and holds there."), None)
-        }
+        FlightCommand::Arm => (e(Text::new("Arm the motors on {name}. Propellers may start spinning.")), None),
+        FlightCommand::Disarm => (e(Text::new("Disarm the motors on {name}.")), None),
+        FlightCommand::Takeoff { altitude_m } => (
+            e(Text::new("{name} takes off, climbs to {alt} above home and holds there.").var("alt", format!("{altitude_m:.0} m"))),
+            None,
+        ),
         FlightCommand::Land => (
-            format!(
-                "{name} lands at its current position{}.",
-                v.alt_rel_m.map_or(String::new(), |a| format!(" (now {a:.0} m above home)"))
-            ),
+            e(match v.alt_rel_m {
+                Some(a) => Text::new("{name} lands at its current position (now {alt} above home).").var("alt", format!("{a:.0} m")),
+                None => Text::new("{name} lands at its current position."),
+            }),
             None,
         ),
         FlightCommand::ReturnToLaunch => (
-            format!(
-                "{name} returns home{} at PX4's configured return altitude and lands.",
-                dist.map_or(String::new(), |d| format!(" ({d} away)"))
-            ),
+            e(match dist {
+                Some(d) => Text::new("{name} returns home ({dist} away) at PX4's configured return altitude and lands.").var("dist", d),
+                None => Text::new("{name} returns home at PX4's configured return altitude and lands."),
+            }),
             None,
         ),
-        FlightCommand::Hold => (format!("{name} stops and holds its current position and altitude."), None),
-        FlightCommand::StartMission => (format!("{name} flies the mission loaded on the aircraft."), None),
-        FlightCommand::SetMode { mode } => (format!("Switch {name} to {mode:?} mode."), None),
+        FlightCommand::Hold => (e(Text::new("{name} stops and holds its current position and altitude.")), None),
+        FlightCommand::StartMission => (e(Text::new("{name} flies the mission loaded on the aircraft.")), None),
+        FlightCommand::SetMode { mode } => (e(Text::new("Switch {name} to {mode} mode.").var("mode", format!("{mode:?}"))), None),
         FlightCommand::ForceDisarm => (
-            format!("Stop all motors on {name} immediately."),
+            e(Text::new("Stop all motors on {name} immediately.")),
             Some(if v.airborne() {
-                "The aircraft is or may be airborne: it will fall.".into()
+                Text::new("The aircraft is or may be airborne: it will fall.")
             } else {
-                "Motors stop at once, whatever the aircraft is doing.".into()
+                Text::new("Motors stop at once, whatever the aircraft is doing.")
             }),
         ),
         FlightCommand::FlightTermination => (
-            format!("Flight termination on {name}: PX4 cuts the outputs (and fires the parachute if fitted)."),
-            Some("The flight cannot be recovered after this. Use only to prevent harm.".into()),
+            e(Text::new("Flight termination on {name}: PX4 cuts the outputs (and fires the parachute if fitted).")),
+            Some(Text::new("The flight cannot be recovered after this. Use only to prevent harm.")),
         ),
     }
 }
@@ -187,7 +187,7 @@ mod tests {
         assert!(validate(&FlightCommand::Takeoff { altitude_m: 20.0 }, &v).is_err(), "not armed");
         v.armed = Some(true);
         v.landed = Some(skywin_proto::api::LandedState::InAir);
-        assert!(validate(&FlightCommand::Disarm, &v).unwrap_err().contains("Force disarm"));
+        assert!(validate(&FlightCommand::Disarm, &v).unwrap_err().render().contains("Force disarm"));
         assert!(validate(&FlightCommand::ForceDisarm, &v).is_ok());
         assert!(validate(&FlightCommand::Takeoff { altitude_m: 900.0 }, &v).is_err());
         assert!(validate(&FlightCommand::SetMode { mode: FlightMode::Unknown }, &v).is_err());

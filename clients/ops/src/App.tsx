@@ -4,6 +4,8 @@
 import { useEffect, useMemo, useState } from "react";
 import type { IconName } from "@skywin/shared";
 import { AircraftMark, Icon } from "@skywin/shared/src/components/Icon";
+import { t, tk, useLanguage } from "@skywin/shared/src/i18n";
+import { LanguageSelect } from "@skywin/shared/src/components/LanguageSelect";
 import { OpsApi } from "./api";
 import { Login } from "./Login";
 import { FleetPage } from "./FleetPage";
@@ -14,11 +16,11 @@ import { LivePage } from "./LivePage";
 
 type Page = "live" | "fleet" | "records" | "stations" | "audit";
 const PAGES: { id: Page; label: string; icon: IconName }[] = [
-  { id: "live", label: "Live", icon: "camera" },
-  { id: "fleet", label: "Fleet", icon: "layers" },
-  { id: "records", label: "Records", icon: "route" },
-  { id: "stations", label: "Stations", icon: "signal" },
-  { id: "audit", label: "Audit log", icon: "lock" },
+  { id: "live", label: tk("Live"), icon: "camera" },
+  { id: "fleet", label: tk("Fleet"), icon: "layers" },
+  { id: "records", label: tk("Records"), icon: "route" },
+  { id: "stations", label: tk("Stations"), icon: "signal" },
+  { id: "audit", label: tk("Audit log"), icon: "lock" },
 ];
 
 /** "#/records/R-12?aircraft=SW-01" → { page: "records", arg: "R-12", query: {aircraft: "SW-01"} }. */
@@ -74,6 +76,7 @@ export function App() {
   const [signedOutReason, setSignedOutReason] = useState<string | null>(null);
   const [theme, toggleTheme] = useTheme();
   const { page, arg, query } = useHash();
+  useLanguage();
 
   useEffect(() => {
     api.onSignedOut = (reason) => {
@@ -104,14 +107,14 @@ export function App() {
           </span>
           <span>
             <strong>Skywin</strong>
-            <small>Operations</small>
+            <small>{t("Operations")}</small>
           </span>
         </div>
         <nav>
           {PAGES.map((p) => (
             <a key={p.id} href={`#/${p.id}`} className={page === p.id ? "on" : ""} aria-current={page === p.id ? "page" : undefined}>
               <Icon name={p.icon} size={16} />
-              {p.label}
+              {t(p.label)}
             </a>
           ))}
         </nav>
@@ -121,10 +124,11 @@ export function App() {
             <small>{user.username}</small>
           </div>
           <div className="side-actions">
-            <button className="icon-btn" onClick={toggleTheme} title={theme === "day" ? "Night theme" : "Day theme"} aria-label="Switch theme">
+            <LanguageSelect className="select small" />
+            <button className="icon-btn" onClick={toggleTheme} title={theme === "day" ? t("Night theme") : t("Day theme")} aria-label={t("Switch theme")}>
               <Icon name={theme === "day" ? "moon" : "sun"} size={16} />
             </button>
-            <button className="icon-btn" onClick={() => api.signOut()} title="Sign out" aria-label="Sign out">
+            <button className="icon-btn" onClick={() => api.signOut()} title={t("Sign out")} aria-label={t("Sign out")}>
               <Icon name="logout" size={16} />
             </button>
           </div>

@@ -243,6 +243,13 @@ impl Camera {
             let q = cast(self.pos, norm([0, 1, 2].map(|i| d[i] + t * axis[i])), terrain)?;
             moves.push(offset_m(&p, &q));
         }
+        // Roll about the boresight, of the same size: it leaves the frame centre in place but
+        // swings points towards the image edges around it.
+        if u != 0.5 || v != 0.5 {
+            let rolled = Camera { to_ned: mul(&self.to_ned, &rotation(0.0, 0.0, s.angle_deg)), ..self.clone() };
+            let q = cast(self.pos, rolled.ray_ned(u, v), terrain)?;
+            moves.push(offset_m(&p, &q));
+        }
         // Height: camera height error and terrain height error act the same way.
         let dz = (s.vertical_m.powi(2) + terrain.sigma_m().powi(2)).sqrt();
         let raised = Lla { alt_m: self.pos.alt_m + dz, ..self.pos };
@@ -468,6 +475,12 @@ mod tests {
     /// point comes from the true pose.
     #[test]
     fn true_point_is_inside_the_shown_accuracy_95_percent_of_the_time() {
+        coverage(KLV_SIGMA, "KLV");
+        coverage(crate::pose::TELEMETRY_SIGMA, "telemetry");
+    }
+
+    /// Pointing errors include roll about the boresight (the accuracy estimate covers it).
+    fn coverage(s: Uncertainty, name: &str) {
         let mut rng = Rng(0x5eed_1234_abcd_0001);
         let g = Flat { elevation_m: 2000.0, sigma_m: 3.0 };
         let (mut inside, mut total) = (0, 0);
@@ -475,9 +488,8 @@ mod tests {
             let alt = 2150.0 + 800.0 * rng.uniform();
             let (yaw, pitch, roll) = (360.0 * rng.uniform(), -20.0 - 65.0 * rng.uniform(), 10.0 * rng.normal());
             let (u, v) = (rng.uniform(), rng.uniform());
-            let truth = Camera { pos: Lla { lat: 8.98, lon: 38.75, alt_m: alt }, to_ned: rotation(yaw, pitch, roll), hfov_deg: 40.0, vfov_deg: 30.0, sigma: KLV_SIGMA };
+            let truth = Camera { pos: Lla { lat: 8.98, lon: 38.75, alt_m: alt }, to_ned: rotation(yaw, pitch, roll), hfov_deg: 40.0, vfov_deg: 30.0, sigma: s };
             // Measured: every input off by a random error of its stated size.
-            let s = KLV_SIGMA;
             let m_per_deg = 111_000.0;
             let measured = Camera {
                 pos: Lla {
@@ -485,7 +497,10 @@ mod tests {
                     lon: 38.75 + s.horizontal_m * rng.normal() / m_per_deg,
                     alt_m: alt + s.vertical_m * rng.normal(),
                 },
-                to_ned: mul(&rotation(yaw, pitch, roll), &rotation(s.angle_deg * rng.normal(), s.angle_deg * rng.normal(), 0.0)),
+                to_ned: mul(
+                    &rotation(yaw, pitch, roll),
+                    &rotation(s.angle_deg * rng.normal(), s.angle_deg * rng.normal(), s.angle_deg * rng.normal()),
+                ),
                 ..truth.clone()
             };
             // The real ground differs from the model by the model's own error.
@@ -498,9 +513,9 @@ mod tests {
             }
         }
         let share = inside as f64 / total as f64;
-        eprintln!("true point inside the shown accuracy in {:.1}% of {total} trials", 100.0 * share);
-        assert!(total > 1500, "only {total} usable trials");
-        assert!(share >= 0.95, "true point inside the shown accuracy in {:.1}% of {total} trials", 100.0 * share);
+        eprintln!("{name}: true point inside the shown accuracy in {:.1}% of {total} trials", 100.0 * share);
+        assert!(total > 1500, "{name}: only {total} usable trials");
+        assert!(share >= 0.95, "{name}: true point inside the shown accuracy in {:.1}% of {total} trials", 100.0 * share);
     }
 
     /// xorshift64* with Box-Muller: deterministic, no dependency.

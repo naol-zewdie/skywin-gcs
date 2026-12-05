@@ -10,7 +10,7 @@ use skywin_commands::policy::{allowed, Action as Perm};
 use skywin_commands::{Notice, NoticeTarget};
 use skywin_missions::protocol;
 use skywin_procedures::{Run, Who};
-use skywin_proto::api::{ClientMsg, ConfirmRequest, MissionOutcome, Reply, Role, StepKind};
+use skywin_proto::api::{ClientMsg, ConfirmRequest, MissionOutcome, Reply, Role, StepKind, Text};
 use skywin_recorder::Actor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,12 +30,12 @@ pub struct Pending {
     expires: Instant,
 }
 
-fn err(code: &str, message: impl Into<String>) -> Reply {
-    Reply::Error { code: code.into(), message: message.into() }
+fn err(code: &str, message: impl Into<Text>) -> Reply {
+    Reply::error(code, message)
 }
 
-fn ok(detail: impl Into<String>) -> Reply {
-    Reply::Ok { detail: Some(detail.into()) }
+fn ok(detail: impl Into<Text>) -> Reply {
+    Reply::ok(Some(detail.into()))
 }
 
 pub fn who(s: &Session) -> Who {
@@ -52,7 +52,7 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}-{}", skywin_recorder::utc_stamp(skywin_proto::time::utc_ms()), hex::encode(b))
 }
 
-fn ask(app: &App, s: &Session, tier: u8, action: Action, effect: String, warning: Option<String>) -> Reply {
+fn ask(app: &App, s: &Session, tier: u8, action: Action, effect: Text, warning: Option<Text>) -> Reply {
     let mut b = [0u8; 16];
     getrandom::getrandom(&mut b).expect("OS random source");
     let token = hex::encode(b);
@@ -62,29 +62,31 @@ fn ask(app: &App, s: &Session, tier: u8, action: Action, effect: String, warning
     pending.retain(|_, p| p.expires > now);
     pending.insert(token.clone(), Pending { session: s.token.clone(), tier, action, expires: now + Duration::from_millis(timeout) });
     Reply::ConfirmRequired {
-        confirm: ConfirmRequest {
+        confirm: Box::new(ConfirmRequest {
             token,
             tier,
-            effect,
-            warning,
+            effect: effect.render(),
+            warning: warning.as_ref().map(Text::render),
+            effect_tr: effect,
+            warning_tr: warning,
             reason_required: tier >= 3,
             expires_in_ms: timeout,
             hold_ms: if tier >= 3 { app.commands.tiers().hold_ms } else { 0 },
-        },
+        }),
     }
 }
 
 /// The station may command this aircraft: flying role, authority held, aircraft connected.
 fn may_command(app: &App, s: &Session, aircraft: u8) -> Result<(), Reply> {
     if !allowed(&s.roles, Perm::Plan) {
-        return Err(err("not_permitted", "your role cannot change what the aircraft flies"));
+        return Err(err("not_permitted", Text::new("your role cannot change what the aircraft flies")));
     }
     if !app.authority.lock().unwrap().holds(aircraft, &s.station, &s.username) {
-        return Err(err("no_authority", "take command authority for this aircraft first"));
+        return Err(err("no_authority", Text::new("take command authority for this aircraft first")));
     }
     match app.aircraft_state(aircraft) {
         Some(a) if a.connected => Ok(()),
-        _ => Err(err("not_connected", "the aircraft is not connected")),
+        _ => Err(err("not_connected", Text::new("the aircraft is not connected"))),
     }
 }
 
@@ -97,9 +99,9 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
 
         ClientMsg::PlanMission { aircraft, request, .. } => {
             if !allowed(&s.roles, Perm::Plan) {
-                return err("not_permitted", "your role cannot plan missions");
+                return err("not_permitted", Text::new("your role cannot plan missions"));
             }
-            let Some(a) = app.aircraft_state(aircraft) else { return err("not_connected", "unknown aircraft") };
+            let Some(a) = app.aircraft_state(aircraft) else { return err("not_connected", Text::new("unknown aircraft")) };
             let battery = a.battery_pct.filter(|_| !a.battery.stale);
             let planned = app.missions.lock().unwrap().plan(aircraft, &request, &who(s).label(), a.home.as_ref(), battery);
             match planned {
@@ -124,23 +126,23 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
         ClientMsg::CompleteStep { aircraft, step, value, .. } => {
             let (kind, role, text, mission_id) = {
                 let runs = app.runs.lock().unwrap();
-                let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return err("no_procedure", "no procedure is running") };
-                let Some(st) = run.step(&step) else { return err("unknown_step", "unknown step") };
+                let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return err("no_procedure", Text::new("no procedure is running")) };
+                let Some(st) = run.step(&step) else { return err("unknown_step", Text::new("unknown step")) };
                 (st.kind, st.role, st.text.clone(), run.mission_id.clone())
             };
             if !s.roles.contains(&role) {
-                return err("not_permitted", format!("this step is for the {:?} role", role).to_lowercase());
+                return err("not_permitted", Text::new("this step is for the {role} role").var("role", format!("{role:?}").to_lowercase()));
             }
             match kind {
                 StepKind::Action => match mission_id {
                     Some(m) => upload_request(app, s, aircraft, m, Some(step)),
-                    None => err("no_mission", "this procedure was started without a mission to upload"),
+                    None => err("no_mission", Text::new("this procedure was started without a mission to upload")),
                 },
                 StepKind::Signoff => {
                     let name = app.vehicles.lock().unwrap().name(aircraft);
-                    ask(app, s, 2, Action::Signoff { aircraft, step }, format!("Sign off \"{text}\" for {name} as {}.", s.display_name), None)
+                    ask(app, s, 2, Action::Signoff { aircraft, step }, Text::new("Sign off \"{step}\" for {name} as {user}.").var("step", text).var("name", name).var("user", s.display_name.as_str()), None)
                 }
-                StepKind::Auto => err("automatic", "automatic checks complete from telemetry; a commander can override them"),
+                StepKind::Auto => err("automatic", Text::new("automatic checks complete from telemetry; a commander can override them")),
                 StepKind::Manual | StepKind::Value => {
                     let mut runs = app.runs.lock().unwrap();
                     let run = runs.get_mut(&aircraft).expect("checked above");
@@ -152,7 +154,7 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
                                 let _ = app.records.lock().unwrap().add_battery(&run.record_id, &format!("{v:.0}"));
                             }
                             app.audit("procedure_step", &actor(s), Some(aircraft), json!({ "record": run.record_id, "step": st.id, "status": st.status, "value": st.value }));
-                            ok(format!("{}: {:?}", st.text, st.status).to_lowercase())
+                            ok(Text::new("{step}: {status}").var("step", st.text.to_lowercase()).var("status", format!("{:?}", st.status).to_lowercase()))
                         }
                         Err(e) => err("step", e),
                     }
@@ -162,7 +164,7 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
 
         ClientMsg::OverrideStep { aircraft, step, .. } => {
             let runs = app.runs.lock().unwrap();
-            let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return err("no_procedure", "no procedure is running") };
+            let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return err("no_procedure", Text::new("no procedure is running")) };
             if let Err(e) = run.can_override(&step, &who(s)) {
                 return err("override", e);
             }
@@ -173,20 +175,20 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
                 s,
                 3,
                 Action::Override { aircraft, step },
-                format!("Override \"{text}\" so the procedure can continue."),
-                Some("The step is marked overridden, in red, in the mission record and the post-flight summary.".into()),
+                Text::new("Override \"{step}\" so the procedure can continue.").var("step", text),
+                Some(Text::new("The step is marked overridden, in red, in the mission record and the post-flight summary.")),
             )
         }
 
         ClientMsg::CloseRecord { aircraft, outcome, reason, .. } => {
             let runs = app.runs.lock().unwrap();
-            let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return err("no_procedure", "no procedure is running") };
+            let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return err("no_procedure", Text::new("no procedure is running")) };
             if !s.roles.contains(&run.def.override_role) {
-                return err("not_permitted", format!("only the {:?} role closes the record", run.def.override_role).to_lowercase());
+                return err("not_permitted", Text::new("only the {role} role closes the record").var("role", format!("{:?}", run.def.override_role).to_lowercase()));
             }
             let reason = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
             if outcome != MissionOutcome::Completed && reason.as_ref().is_none_or(|r| r.len() < 3) {
-                return err("reason_required", "say why the mission was partial or aborted");
+                return err("reason_required", Text::new("say why the mission was partial or aborted"));
             }
             let pending_steps = run.steps().iter().filter(|st| st.status == skywin_proto::api::StepStatus::Pending).count();
             drop(runs);
@@ -196,8 +198,13 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
                 s,
                 2,
                 Action::Close { aircraft, outcome, reason },
-                format!("Close the mission record for {name} as {}.", format!("{outcome:?}").to_lowercase()),
-                (pending_steps > 0).then(|| format!("{pending_steps} steps are still open; they stay open in the record.")),
+                match outcome {
+                    MissionOutcome::Completed => Text::new("Close the mission record for {name} as completed."),
+                    MissionOutcome::Partial => Text::new("Close the mission record for {name} as partial."),
+                    MissionOutcome::Aborted => Text::new("Close the mission record for {name} as aborted."),
+                }
+                .var("name", name),
+                (pending_steps > 0).then(|| Text::new("{n} steps are still open; they stay open in the record.").var("n", pending_steps.to_string())),
             )
         }
 
@@ -215,10 +222,10 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
 
         ClientMsg::MaintenanceDone { aircraft, item, note, .. } => {
             if !maintainer(s) {
-                return err("not_permitted", "commanders and administrators record maintenance");
+                return err("not_permitted", Text::new("commanders and administrators record maintenance"));
             }
             if !app.maintenance.aircraft.iter().any(|r| r.id == item) {
-                return err("unknown_item", "unknown maintenance item");
+                return err("unknown_item", Text::new("unknown maintenance item"));
             }
             let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
             let t = skywin_proto::time::utc_ms();
@@ -231,11 +238,11 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
 
         ClientMsg::SetInMaintenance { aircraft, in_maintenance, note, .. } => {
             if !maintainer(s) {
-                return err("not_permitted", "commanders and administrators change maintenance status");
+                return err("not_permitted", Text::new("commanders and administrators change maintenance status"));
             }
             let note = note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
             if in_maintenance && note.is_none() {
-                return err("reason_required", "say why the aircraft is out of service");
+                return err("reason_required", Text::new("say why the aircraft is out of service"));
             }
             let t = skywin_proto::time::utc_ms();
             if let Err(e) = app.records.lock().unwrap().set_in_maintenance(&aircraft, in_maintenance, note.as_deref(), &who(s).label(), t) {
@@ -245,7 +252,7 @@ pub async fn handle(app: &Arc<App>, s: &Session, msg: ClientMsg) -> Reply {
             fleet(app)
         }
 
-        _ => err("bad_request", "not a phase 2 request"),
+        _ => err("bad_request", Text::new("not a phase 2 request")),
     }
 }
 
@@ -280,15 +287,15 @@ fn upload_request(app: &Arc<App>, s: &Session, aircraft: u8, mission_id: String,
     }
     let (plan, valid) = {
         let m = app.missions.lock().unwrap();
-        let Some(p) = m.get(&mission_id).cloned() else { return err("unknown_mission", "plan the mission again") };
+        let Some(p) = m.get(&mission_id).cloned() else { return err("unknown_mission", Text::new("plan the mission again")) };
         let valid = m.status(aircraft).filter(|st| st.plan_id == mission_id).is_none_or(|st| st.validation_ok);
         (p, valid)
     };
     if plan.aircraft != aircraft {
-        return err("wrong_aircraft", "this mission was planned for another aircraft");
+        return err("wrong_aircraft", Text::new("this mission was planned for another aircraft"));
     }
     if !valid {
-        return err("invalid_mission", "the mission failed validation; fix it before uploading");
+        return err("invalid_mission", Text::new("the mission failed validation; fix it before uploading"));
     }
     let name = app.vehicles.lock().unwrap().name(aircraft);
     ask(
@@ -296,38 +303,37 @@ fn upload_request(app: &Arc<App>, s: &Session, aircraft: u8, mission_id: String,
         s,
         2,
         Action::Upload { aircraft, mission_id, step },
-        format!(
-            "Upload {} ({} items, {:.1} km, about {:.0} min) to {name}, then read it back to check it. This replaces the mission on the aircraft.",
-            plan.template_name,
-            plan.items.len(),
-            plan.length_m / 1000.0,
-            plan.duration_s / 60.0
-        ),
+        Text::new("Upload {mission} ({items} items, {length}, about {mins} min) to {name}, then read it back to check it. This replaces the mission on the aircraft.")
+            .var("mission", plan.template_name.as_str())
+            .var("items", plan.items.len().to_string())
+            .var("length", format!("{:.1} km", plan.length_m / 1000.0))
+            .var("mins", format!("{:.0}", plan.duration_s / 60.0))
+            .var("name", name),
         None,
     )
 }
 
 fn start(app: &Arc<App>, s: &Session, aircraft: u8, procedure: &str, mission_id: Option<String>) -> Reply {
     if !allowed(&s.roles, Perm::Plan) {
-        return err("not_permitted", "your role cannot start procedures");
+        return err("not_permitted", Text::new("your role cannot start procedures"));
     }
-    let Some(def) = app.procedures.iter().find(|p| p.id == procedure).cloned() else { return err("unknown_procedure", "unknown procedure") };
+    let Some(def) = app.procedures.iter().find(|p| p.id == procedure).cloned() else { return err("unknown_procedure", Text::new("unknown procedure")) };
     let plan = match &mission_id {
         Some(id) => match app.missions.lock().unwrap().get(id).cloned() {
             Some(p) if p.aircraft == aircraft => {
                 if !def.applies_to.contains(&p.mission_type) {
-                    return err("wrong_procedure", format!("{} does not apply to {:?} missions", def.name, p.mission_type));
+                    return err("wrong_procedure", Text::new("{procedure} does not apply to {kind} missions").var("procedure", def.name.as_str()).var("kind", format!("{:?}", p.mission_type)));
                 }
                 Some(p)
             }
-            Some(_) => return err("wrong_aircraft", "this mission was planned for another aircraft"),
-            None => return err("unknown_mission", "plan the mission first"),
+            Some(_) => return err("wrong_aircraft", Text::new("this mission was planned for another aircraft")),
+            None => return err("unknown_mission", Text::new("plan the mission first")),
         },
         None => None,
     };
     let mut runs = app.runs.lock().unwrap();
     if runs.get(&aircraft).is_some_and(|r| !r.closed) {
-        return err("busy", "close the current mission record before starting another");
+        return err("busy", Text::new("close the current mission record before starting another"));
     }
     let record_id = new_id("R");
     let run = Run::new(def.clone(), record_id.clone(), mission_id.clone());
@@ -360,7 +366,7 @@ fn start(app: &Arc<App>, s: &Session, aircraft: u8, procedure: &str, mission_id:
         Some(aircraft),
         json!({ "record": record_id, "procedure": def.id, "version": def.version, "mission_id": mission_id }),
     );
-    ok(format!("{} started; record {record_id}", def.name))
+    ok(Text::new("{procedure} started; record {id}").var("procedure", def.name.as_str()).var("id", record_id.as_str()))
 }
 
 /// Handle a confirmation if the token belongs to a mission/procedure action.
@@ -371,15 +377,15 @@ pub async fn confirm(app: &Arc<App>, s: &Session, token: &str, reason: Option<St
         let p = pending.remove(token)?;
         if p.session != s.token {
             pending.insert(token.to_string(), p);
-            return Some(err("confirmation_expired", "unknown confirmation"));
+            return Some(err("confirmation_expired", Text::new("unknown confirmation")));
         }
         if p.expires < Instant::now() {
-            return Some(err("confirmation_expired", "the confirmation expired; ask again"));
+            return Some(err("confirmation_expired", Text::new("the confirmation expired; ask again")));
         }
         let reason_ok = reason.as_deref().map(str::trim).is_some_and(|r| r.len() >= 3);
         if p.tier >= 3 && !reason_ok {
             pending.insert(token.to_string(), p);
-            return Some(err("reason_required", "a reason is required for this action"));
+            return Some(err("reason_required", Text::new("a reason is required for this action")));
         }
         p
     };
@@ -389,19 +395,19 @@ pub async fn confirm(app: &Arc<App>, s: &Session, token: &str, reason: Option<St
         Action::Upload { aircraft, mission_id, step } => upload(app, s, aircraft, &mission_id, step.as_deref()).await,
         Action::Signoff { aircraft, step } => {
             let mut runs = app.runs.lock().unwrap();
-            let Some(run) = runs.get_mut(&aircraft) else { return Some(err("no_procedure", "no procedure is running")) };
+            let Some(run) = runs.get_mut(&aircraft) else { return Some(err("no_procedure", Text::new("no procedure is running"))) };
             match run.complete(&step, &who(s), None, Some("signed off with a tier 2 confirmation".into()), now) {
                 Ok(st) => {
                     app.save_step(&run.record_id, &st);
                     app.audit("procedure_signoff", &actor(s), Some(aircraft), json!({ "record": run.record_id, "step": st.id }));
-                    ok(format!("{} signed off", st.text))
+                    ok(Text::new("{step} signed off").var("step", st.text.as_str()))
                 }
                 Err(e) => err("step", e),
             }
         }
         Action::Override { aircraft, step } => {
             let mut runs = app.runs.lock().unwrap();
-            let Some(run) = runs.get_mut(&aircraft) else { return Some(err("no_procedure", "no procedure is running")) };
+            let Some(run) = runs.get_mut(&aircraft) else { return Some(err("no_procedure", Text::new("no procedure is running"))) };
             let reason = reason.unwrap_or_default();
             match run.override_step(&step, &who(s), &reason, now) {
                 Ok(st) => {
@@ -411,16 +417,16 @@ pub async fn confirm(app: &Arc<App>, s: &Session, token: &str, reason: Option<St
                     let _ = app.notices.send(Notice {
                         target: NoticeTarget::Role(Role::Pilot),
                         level: 2,
-                        text: format!("{} overrode \"{}\": {reason}", s.username, st.text),
+                        text: Text::new("{user} overrode \"{step}\": {reason}").var("user", s.username.as_str()).var("step", st.text.as_str()).var("reason", reason.as_str()),
                     });
-                    ok(format!("{} overridden", st.text))
+                    ok(Text::new("{step} overridden").var("step", st.text.as_str()))
                 }
                 Err(e) => err("override", e),
             }
         }
         Action::Close { aircraft, outcome, reason } => {
             let mut runs = app.runs.lock().unwrap();
-            let Some(run) = runs.get_mut(&aircraft) else { return Some(err("no_procedure", "no procedure is running")) };
+            let Some(run) = runs.get_mut(&aircraft) else { return Some(err("no_procedure", Text::new("no procedure is running"))) };
             if let Err(e) = run.close(outcome, &who(s)) {
                 return Some(err("close", e));
             }
@@ -431,7 +437,7 @@ pub async fn confirm(app: &Arc<App>, s: &Session, token: &str, reason: Option<St
             }
             app.audit("record_close", &actor(s), Some(aircraft), json!({ "record": run.record_id, "outcome": outcome, "reason": reason }));
             app.queue_flight_log(&run.record_id);
-            ok(format!("record {} closed; flight log queued for FlightLens", run.record_id))
+            ok(Text::new("record {id} closed; flight log queued for FlightLens").var("id", run.record_id.as_str()))
         }
     })
 }
@@ -441,9 +447,9 @@ pub fn cancel(app: &App, s: &Session, token: &str) -> Option<Reply> {
     match pending.get(token) {
         Some(p) if p.session == s.token => {
             pending.remove(token);
-            Some(Reply::CommandResult { outcome: skywin_proto::api::CommandOutcome::Cancelled, detail: "cancelled".into() })
+            Some(Reply::result(skywin_proto::api::CommandOutcome::Cancelled, Text::new("cancelled")))
         }
-        Some(_) => Some(err("confirmation_expired", "unknown confirmation")),
+        Some(_) => Some(err("confirmation_expired", Text::new("unknown confirmation"))),
         None => None,
     }
 }
@@ -453,9 +459,9 @@ async fn upload(app: &Arc<App>, s: &Session, aircraft: u8, mission_id: &str, ste
     if let Err(r) = may_command(app, s, aircraft) {
         return r;
     }
-    let Some(plan) = app.missions.lock().unwrap().get(mission_id).cloned() else { return err("unknown_mission", "plan the mission again") };
+    let Some(plan) = app.missions.lock().unwrap().get(mission_id).cloned() else { return err("unknown_mission", Text::new("plan the mission again")) };
     let lock = app.mission_locks.lock().unwrap().entry(aircraft).or_default().clone();
-    let Ok(_guard) = lock.try_lock() else { return err("busy", "a mission transfer to this aircraft is already running") };
+    let Ok(_guard) = lock.try_lock() else { return err("busy", Text::new("a mission transfer to this aircraft is already running")) };
 
     let started = Instant::now();
     let result: Result<String, String> = async {

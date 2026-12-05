@@ -5,7 +5,7 @@
 
 use crate::{err, Records, Result};
 use serde::Deserialize;
-use skywin_proto::api::{BatteryInfo, FleetAircraft, FleetState, MaintenanceItem};
+use skywin_proto::api::{BatteryInfo, FleetAircraft, FleetState, MaintenanceItem, Text};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -125,9 +125,19 @@ pub fn derive(
         let last_verdict = mine.iter().rev().find_map(|f| f.verdict.clone());
         let last_report = mine.iter().rev().find_map(|f| f.report.clone());
         let (in_maint, note) = history.status.get(&name).cloned().unwrap_or((false, None));
-        let mut reasons: Vec<String> = items.iter().filter(|i| i.due).map(|i| format!("{} due ({:.1} of {:.0} h)", i.text, i.used, i.limit)).collect();
+        // The item names are data, translated by the stations by their English (DATA_TEXTS).
+        let mut reasons: Vec<Text> = items
+            .iter()
+            .filter(|i| i.due)
+            .map(|i| {
+                Text::new("{item} due ({used} of {limit} h)")
+                    .var("item", Text::lit(i.text.as_str()))
+                    .var("used", format!("{:.1}", i.used))
+                    .var("limit", format!("{:.0}", i.limit))
+            })
+            .collect();
         if let Some(v) = last_verdict.as_deref().filter(|v| rules.check_on_verdicts.iter().any(|c| c == v)) {
-            reasons.push(format!("Last FlightLens verdict: {v}"));
+            reasons.push(Text::new("Last FlightLens verdict: {verdict}").var("verdict", v));
         }
         let state = if flying.contains(&name) {
             FleetState::Flying
@@ -139,13 +149,20 @@ pub fn derive(
             FleetState::Ready
         };
         if in_maint {
-            reasons.insert(0, format!("In maintenance{}", note.as_deref().map_or(String::new(), |n| format!(": {n}"))));
+            reasons.insert(
+                0,
+                match note.as_deref() {
+                    Some(n) => Text::new("In maintenance: {note}").var("note", n),
+                    None => Text::new("In maintenance"),
+                },
+            );
         }
         out.push(FleetAircraft {
             name: name.clone(),
             system_id: id,
             state,
-            reasons,
+            reasons: reasons.iter().map(Text::render).collect(),
+            reasons_tr: reasons,
             flights: mine.len() as u32,
             hours: hours(0),
             last_flight_utc_ms: last.map(|f| f.landing.unwrap_or(f.takeoff)),

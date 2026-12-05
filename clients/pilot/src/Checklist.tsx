@@ -3,15 +3,16 @@
 
 import { useState } from "react";
 import type { AircraftState, MissionOutcome, PhaseState, ProcedureInfo, Role, SessionInfo, StepState } from "@skywin/shared";
-import { Icon, utcClock } from "@skywin/shared";
+import { t, tk, Icon, utcClock } from "@skywin/shared";
 
-const ROLE: Record<Role, string> = { pilot: "Pilot", payload: "Payload", commander: "Commander", observer: "Observer", admin: "Admin" };
+const OUTCOME_LABEL: Record<string, string> = { completed: tk("Completed"), partial: tk("Partial"), aborted: tk("Aborted") };
+const ROLE: Record<Role, string> = { pilot: tk("Pilot"), payload: tk("Payload"), commander: tk("Commander"), observer: tk("Observer"), admin: tk("Admin") };
 
 function StepIcon({ s }: { s: StepState }) {
-  if (s.status === "passed") return <Icon name="check" size={18} className="t-ok" title="Done" />;
-  if (s.status === "overridden") return <Icon name="triangle" size={18} className="t-crit" title="Overridden" />;
-  if (s.status === "failed" || s.live === "fail") return <Icon name="x" size={18} className="t-crit" title="Failed" />;
-  return <span className="step-open" aria-label="Open" />;
+  if (s.status === "passed") return <Icon name="check" size={18} className="t-ok" title={t("Done")} />;
+  if (s.status === "overridden") return <Icon name="triangle" size={18} className="t-crit" title={t("Overridden")} />;
+  if (s.status === "failed" || s.live === "fail") return <Icon name="x" size={18} className="t-crit" title={t("Failed")} />;
+  return <span className="step-open" aria-label={t("Open")} />;
 }
 
 function StepRow({
@@ -47,13 +48,13 @@ function StepRow({
       <StepIcon s={s} />
       <div className="step-main">
         <div className="step-title">
-          <span>{s.text}</span>
-          <span className="role">{s.kind === "auto" ? "Automatic" : ROLE[s.role]}</span>
+          <span>{t(s.text)}</span>
+          <span className="role">{s.kind === "auto" ? t("Automatic") : t(ROLE[s.role])}</span>
         </div>
         {s.detail && (s.kind === "auto" || s.status !== "passed") && <p className="step-detail">{s.detail}</p>}
         {s.status === "overridden" && (
           <p className="step-override">
-            Overridden by {s.by}: {s.override_reason}
+            {t("Overridden by {who}: {reason}", { who: s.by ?? "?", reason: s.override_reason ?? "" })}
           </p>
         )}
         {(s.status === "passed" || s.status === "failed") && s.by && s.kind !== "auto" && (
@@ -64,7 +65,7 @@ function StepRow({
               </strong>
             )}
             {s.by}
-            {s.at_utc_ms && <> at {utcClock(s.at_utc_ms)}</>}
+            {s.at_utc_ms && <> {t("at {time}", { time: utcClock(s.at_utc_ms) })}</>}
           </p>
         )}
         {open && mine && s.kind !== "auto" && (
@@ -76,7 +77,7 @@ function StepRow({
                   className="num"
                   value={value}
                   onChange={(e) => setValue(e.target.value)}
-                  aria-label={s.text}
+                  aria-label={t(s.text)}
                   placeholder={s.min != null && s.max != null ? `${s.min}–${s.max}` : ""}
                 />
                 {s.unit && <span className="unit">{s.unit}</span>}
@@ -87,14 +88,14 @@ function StepRow({
               disabled={s.kind === "value" && value.trim() === ""}
               onClick={() => onComplete(s.id, s.kind === "value" ? Number(value) : null)}
             >
-              {s.kind === "manual" ? "Mark done" : s.kind === "value" ? "Save" : s.kind === "signoff" ? "Sign off" : "Upload and verify"}
+              {s.kind === "manual" ? t("Mark done") : s.kind === "value" ? t("Save") : s.kind === "signoff" ? t("Sign off") : t("Upload and verify")}
             </button>
           </div>
         )}
-        {open && !mine && s.kind !== "auto" && <p className="step-detail">Waiting for the {ROLE[s.role].toLowerCase()}.</p>}
+        {open && !mine && s.kind !== "auto" && <p className="step-detail">{t("Waiting for: {role}", { role: t(ROLE[s.role]) })}</p>}
         {canOverride && (
           <button className="link-btn" onClick={() => onOverride(s.id)}>
-            Override
+            {t("Override")}
           </button>
         )}
       </div>
@@ -108,8 +109,8 @@ function Phase({ p, ...rest }: { p: PhaseState } & Omit<Parameters<typeof StepRo
   return (
     <section className={`phase ${p.locked ? "is-locked" : ""} ${p.complete ? "is-complete" : ""}`}>
       <header className="phase-head">
-        <h4>{p.name}</h4>
-        {p.gates.length > 0 && <span className="tag">Gates {p.gates.join(" and ")}</span>}
+        <h4>{t(p.name)}</h4>
+        {p.gates.length > 0 && <span className="tag">{t("Gates {commands}", { commands: p.gates.join(", ") })}</span>}
         <span className="phase-count num">
           {p.complete ? <Icon name="check" size={16} className="t-ok" /> : p.locked ? <Icon name="lock" size={14} /> : null}
           {done}/{p.steps.length}
@@ -172,24 +173,25 @@ export function Checklist({
           <div className="closed-note">
             <Icon name="check" size={18} className="t-ok" />
             <div>
-              <strong>Record closed as {run.outcome}</strong>
+              <strong>{t("Record closed as {outcome}", { outcome: run.outcome ? t(OUTCOME_LABEL[run.outcome] ?? run.outcome) : "?" })}</strong>
               <button className="link-btn" onClick={() => onViewRecord(run.record_id)}>
-                View the mission record
+                {t("View the mission record")}
               </button>
             </div>
           </div>
         )}
-        <h3>Start a checklist</h3>
+        <h3>{t("Start a checklist")}</h3>
         <p className="dim small">
-          The checklist guides the flight from pre-flight to sign-off and creates the mission record.
-          {plannedMissionId ? " It will use the mission you planned." : " Plan a mission first to include its upload and checks."}
+          {t("The checklist guides the flight from pre-flight to sign-off and creates the mission record.")}
+          {" "}
+          {plannedMissionId ? t("It will use the mission you planned.") : t("Plan a mission first to include its upload and checks.")}
         </p>
         {procedures.map((p) => (
           <button key={p.id} className="btn primary wide-sm" disabled={!flyer || busy} onClick={() => onStart(p.id, plannedMissionId)}>
-            Start {p.name}
+            {t("Start {name}", { name: t(p.name) })}
           </button>
         ))}
-        {!flyer && <p className="dim small">Pilots and commanders start checklists.</p>}
+        {!flyer && <p className="dim small">{t("Pilots and commanders start checklists.")}</p>}
       </section>
     );
   }
@@ -199,9 +201,9 @@ export function Checklist({
     <>
       <section className="rail-section run-head">
         <div>
-          <strong>{run.procedure_name}</strong>
+          <strong>{t(run.procedure_name)}</strong>
           <span className="dim small">
-            Version {run.procedure_version}, record {run.record_id}
+            {t("Version {version}, record {id}", { version: run.procedure_version, id: run.record_id })}
           </span>
         </div>
       </section>
@@ -212,22 +214,22 @@ export function Checklist({
       </div>
       {closer && (
         <section className="rail-section">
-          <h3>Close the record</h3>
-          <div className="outcomes" role="radiogroup" aria-label="Outcome">
+          <h3>{t("Close the record")}</h3>
+          <div className="outcomes" role="radiogroup" aria-label={t("Outcome")}>
             {(["completed", "partial", "aborted"] as MissionOutcome[]).map((o) => (
               <button key={o} role="radio" aria-checked={outcome === o} className={outcome === o ? "on" : ""} onClick={() => setOutcome(o)}>
-                {o[0].toUpperCase() + o.slice(1)}
+                {t(OUTCOME_LABEL[o])}
               </button>
             ))}
           </div>
           {outcome !== "completed" && (
             <label className="field">
-              <span>Why</span>
+              <span>{t("Why")}</span>
               <textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} />
             </label>
           )}
           <button className="btn wide-sm" disabled={busy || (outcome !== "completed" && reason.trim().length < 3)} onClick={() => onClose(outcome, reason.trim() || null)}>
-            Close the record
+            {t("Close the record")}
           </button>
         </section>
       )}

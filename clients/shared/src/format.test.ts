@@ -4,7 +4,7 @@ import { age, bannerAlerts, distance, heading, num, stationTime, staleTitle, ton
 
 function alert(id: number, level: number, over: Partial<Alert> = {}): Alert {
   return {
-    id, key: `k${id}`, level, aircraft: 1, title: `a${id}`, action: "do", raw: null, count: 1,
+    id, key: `k${id}`, level, aircraft: 1, title: `a${id}`, action: "do", title_tr: { tpl: `a${id}`, vars: {} }, action_tr: { tpl: "do", vars: {} }, raw: null, count: 1,
     first_utc_ms: id, last_utc_ms: id, active: true, acknowledged: false, acknowledged_by: null, ...over,
   };
 }

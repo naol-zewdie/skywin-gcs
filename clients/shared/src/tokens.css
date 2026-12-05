@@ -22,8 +22,9 @@
 
 :root,
 :root[data-theme="day"] {
-  --font-ui: "Barlow", system-ui, "Segoe UI", sans-serif;
-  --font-display: "Barlow Semi Condensed", "Barlow", system-ui, sans-serif;
+  /* Ethiopic script (Amharic UI) falls back to Ebrima or Nyala on Windows, Noto elsewhere. */
+  --font-ui: "Barlow", "Ebrima", "Nyala", "Noto Sans Ethiopic", system-ui, "Segoe UI", sans-serif;
+  --font-display: "Barlow Semi Condensed", "Barlow", "Ebrima", "Nyala", "Noto Sans Ethiopic", system-ui, sans-serif;
   /* Kept for code/raw text only (PX4 messages), never for labels. */
   --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
 

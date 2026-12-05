@@ -27,6 +27,10 @@ platform), **phase 4** (multi-operator and server) and the first five rounds of 
   recorded into each mission record, shown live on the payload and watch stations over WebRTC,
   with the camera footprint on the map, click-on-the-picture geolocation, bookmarks, and a
   replay export package tying the video to the flight log for FlightLens;
+- MAVLink 2 message signing with one key per aircraft: keys made, rotated and loaded by an
+  admin, stored encrypted, every outgoing frame signed and every incoming one checked;
+- signed release packages, installed by an admin with the station stopped, with rollback;
+- the stations in English or Amharic, with metric or aviation units, chosen per station;
 - the simulation and link-fault tools.
 
 Verification status, including what is still open:
@@ -35,6 +39,9 @@ Verification status, including what is still open:
 - [Phase 3](docs/phase-3-verification.md)
 - [Phase 4](docs/phase-4-verification.md)
 - [Phase 5](docs/phase-5-verification.md)
+- [Phase 6](docs/phase-6-verification.md)
+
+For operators: [operator manual](docs/operator-manual.md). For station admins: [runbook](docs/runbook.md).
 
 ```
 core/        Rust workspace (one crate per module, plan section 12)
@@ -176,6 +183,30 @@ Check the audit chain at any time:
 ```powershell
 cargo run -p skywin-core -- audit verify
 ```
+
+## Releases and updates
+
+Releases are built from a version tag by `.github/workflows/release.yml` (or locally with
+`scripts/build-release.ps1 -Version X.Y.Z -Key release.key`): tests, changelog, test report,
+then a package signed with the release key. Make the key once:
+
+```powershell
+cargo run -p skywin-release -- keygen --private release.key --public config\release-keys\ci.pub
+```
+
+Keep `release.key` secret (CI secret `SKYWIN_RELEASE_KEY`); copy the `.pub` file to every
+station's `config\release-keys`. On the station, with every aircraft landed and the core
+stopped:
+
+```powershell
+skywin-core update install D:\skywin-gcs-1.1.0 --by admin-name
+skywin-core update status
+skywin-core update rollback --by admin-name
+```
+
+Versions sit side by side under the install root (`versions\X.Y.Z`); the previous one is kept
+for rollback. Run the station from `versions\<current>\files\bin\skywin-core.exe`, which
+serves the station pages installed next to it.
 
 ## Develop
 

@@ -4,6 +4,8 @@
 //! attach over a WebSocket. A crashed client never affects the aircraft link (NF-04).
 
 pub mod config;
+mod keys;
+pub mod update;
 mod ops;
 pub use skywin_tls as tls;
 pub mod export;
@@ -83,14 +85,35 @@ pub struct App {
     recorded_alerts: Mutex<HashSet<(String, u32, u32)>>,
 
     // Phase 5
-    /// The payload's video, when configured.
-    pub video: Option<video::Video>,
+    /// The payloads' video, at most one per aircraft.
+    pub video: Vec<video::Video>,
+
+    // Phase 6
+    /// Held while the core runs: a second core on the same data, or an update install
+    /// (`skywin-core update`), is refused until it stops.
+    _lock: std::fs::File,
 }
 
 impl App {
     pub fn audit(&self, kind: &str, actor: &Actor, aircraft: Option<u8>, detail: serde_json::Value) {
         if let Err(e) = self.audit.lock().unwrap().append(kind, actor, aircraft, detail) {
             tracing::error!(error = %e, "audit write failed");
+        }
+    }
+
+    /// The aircraft was seen signing with its pending key, which is now active (SE-03): into
+    /// the audit log (key ids only) and the open mission record.
+    pub fn signing_key_active(&self, p: &skywin_signing::Promoted) {
+        tracing::info!(aircraft = p.aircraft, key = %p.key.id, "the aircraft signs with its new key; it is now the active key");
+        self.audit(
+            "signing",
+            &Actor::system(),
+            Some(p.aircraft),
+            json!({ "event": "key_active", "key_id": p.key.id, "how": "seen on the aircraft", "reason": p.key.reason }),
+        );
+        let runs = self.runs.lock().unwrap();
+        if let Some(run) = runs.get(&p.aircraft).filter(|r| !r.closed) {
+            let _ = self.records.lock().unwrap().event(&run.record_id, skywin_proto::time::utc_ms(), "signing", &format!("signing key {} now active", p.key.id));
         }
     }
 
@@ -154,7 +177,7 @@ impl App {
         }
         // The payload's video goes into the same record (plan section 9: recording runs for
         // the whole procedure, from pre-flight to post-flight).
-        if let Some(v) = &self.video
+        if let Some(v) = self.video_for(aircraft)
             && let Some(file) = v.start_recording(&self.cfg.data_dir.join("records"), record, aircraft)
         {
             let _ = self.records.lock().unwrap().event(record, skywin_proto::time::utc_ms(), "video", &format!("video recording started: {file}"));
@@ -167,12 +190,15 @@ impl App {
     /// The replay export manifest is written then too, so the flight log is flushed first: the
     /// manifest reads its first frame's time.
     pub fn finish_video(&self, record: &str) {
-        let Some(v) = self.video.as_ref() else { return };
+        if self.video.is_empty() {
+            return;
+        }
         if let Some(r) = self.recorder.lock().unwrap().as_mut() {
             r.flush();
         }
         let tlog = self.cfg.data_dir.join("records").join(format!("{record}.tlog"));
-        if let Some(r) = v.stop_recording(record, Some(tlog.as_path()).filter(|p| p.exists())) {
+        // Only the payload recording this record answers.
+        for r in self.video.iter().filter_map(|v| v.stop_recording(record, Some(tlog.as_path()).filter(|p| p.exists()))) {
             let mut text = format!("video recorded: {} ({:.1} MB, {} bookmarks)", r.ts_path.display(), r.bytes as f64 / 1e6, r.bookmarks);
             if let Some(m) = r.manifest {
                 text.push_str(&format!("; replay export: {}", m.display()));
@@ -189,6 +215,11 @@ impl App {
                 tracing::warn!(error = %e, record, "flight log not queued");
             }
         }
+    }
+
+    /// The payload carried by this aircraft, if this station receives its video.
+    pub fn video_for(&self, aircraft: u8) -> Option<&video::Video> {
+        self.video.iter().find(|v| v.cfg.aircraft == aircraft)
     }
 
     /// Current state of one aircraft, with mission and procedure filled in.
@@ -208,7 +239,7 @@ impl App {
 }
 
 impl CommandHooks for App {
-    fn gate(&self, aircraft: u8, command: &FlightCommand) -> Result<(), String> {
+    fn gate(&self, aircraft: u8, command: &FlightCommand) -> Result<(), skywin_proto::api::Text> {
         let runs = self.runs.lock().unwrap();
         let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return Ok(()) };
         let Some(a) = self.aircraft_state(aircraft) else { return Ok(()) };
@@ -238,6 +269,20 @@ pub struct Core {
     pub app: Arc<App>,
 }
 
+/// The core's lock file in its data folder.
+pub fn core_lock_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("core.lock")
+}
+
+pub(crate) fn take_core_lock(data_dir: &std::path::Path) -> anyhow::Result<std::fs::File> {
+    let path = core_lock_path(data_dir);
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path).with_context(|| format!("open {}", path.display()))?;
+    if f.try_lock().is_err() {
+        anyhow::bail!("another core is running with the data folder {}: stop it first", data_dir.display());
+    }
+    Ok(f)
+}
+
 /// Start everything: links, the frame loop, the 10 Hz state loop and the client server.
 pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     cfg.validate()?;
@@ -247,6 +292,7 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         None => None,
     };
     std::fs::create_dir_all(&cfg.data_dir).with_context(|| format!("create {}", cfg.data_dir.display()))?;
+    let lock = take_core_lock(&cfg.data_dir)?;
     let tiers = Tiers::load(&cfg.tiers_file).map_err(anyhow::Error::msg)?;
     let templates = skywin_missions::load_templates(&cfg.templates_dir).map_err(anyhow::Error::msg)?;
     let procedures = skywin_procedures::load_procedures(&cfg.procedures_dir).map_err(anyhow::Error::msg)?;
@@ -254,7 +300,14 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     let px4_maps = skywin_whatnext::load_mappings(&cfg.px4_params_dir).map_err(anyhow::Error::msg)?;
     let maintenance = skywin_records::fleet::load_rules(&cfg.maintenance_file).map_err(anyhow::Error::msg)?;
     let audit = Arc::new(Mutex::new(AuditLog::open(&cfg.audit_path()).context("audit log")?));
-    let (links, mut inbound) = LinkManager::start(cfg.links.clone(), cfg.link_timings.clone(), cfg.maintenance_mode);
+    let signer = match cfg.open_signing_keys().context("signing keys")? {
+        Some(store) => {
+            tracing::info!(aircraft = ?store.aircraft(), "MAVLink signing on");
+            Some(Arc::new(skywin_signing::Signer::new(store)))
+        }
+        None => None,
+    };
+    let (links, mut inbound) = LinkManager::start(cfg.links.clone(), cfg.link_timings.clone(), cfg.maintenance_mode, signer);
     let vehicles = Arc::new(Mutex::new(VehicleStore::new(cfg.stale_after.clone(), cfg.aircraft_names.clone())));
     let authority = Arc::new(Mutex::new(Authority::new(Duration::from_secs(cfg.authority_grace_s))));
     let commands = CommandService::new(vehicles.clone(), authority.clone(), audit.clone(), links.clone(), tiers);
@@ -267,11 +320,12 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     let (alert_list, _) = watch::channel::<Arc<str>>(Arc::from(""));
     let (notices, _) = broadcast::channel(64);
     let (mission_tx, _) = broadcast::channel(256);
-    let video = match cfg.video.clone() {
-        Some(v) => Some(video::Video::start(v).await?),
-        None => None,
-    };
+    let mut video = Vec::with_capacity(cfg.video.len());
+    for v in cfg.video.clone() {
+        video.push(video::Video::start(v).await?);
+    }
     let app = Arc::new(App {
+        _lock: lock,
         alerts: Mutex::new(AlertEngine::new(cfg.alerts.clone())),
         missions: Mutex::new(Missions::new(templates, cfg.mission_limits.clone())),
         cfg,
@@ -343,6 +397,9 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
         let app = app.clone();
         tokio::spawn(async move {
             while let Some(inb) = inbound.recv().await {
+                if let Some(p) = &inb.promoted {
+                    app.signing_key_active(p);
+                }
                 if let Some(r) = app.recorder.lock().unwrap().as_mut() {
                     r.frame(skywin_proto::time::utc_us(), inb.frame.system_id, &inb.frame.raw);
                 }
@@ -442,10 +499,17 @@ fn route_mission(app: &App, f: &skywin_proto::codec::Frame) {
     }
 }
 
+/// PX4's signing parameter: 0 off, 1 on except over USB, 2 always.
+const SIGN_PARAM: &str = "MAV_SIGN_CFG";
+
 fn request_params(app: &App) {
     use skywin_proto::mavlink::dialects::common::*;
     let wanted: Vec<String> = {
         let mut w: Vec<String> = app.px4_maps.iter().flat_map(|m| m.param_names()).collect();
+        // Whether the aircraft enforces signing (SE-03).
+        if app.links.signer().is_some() {
+            w.push(SIGN_PARAM.into());
+        }
         w.sort();
         w.dedup();
         w
@@ -516,10 +580,10 @@ fn state_tick(app: &App) {
         let _ = app.notices.send(Notice {
             target: skywin_commands::NoticeTarget::Role(skywin_proto::api::Role::Commander),
             level: 1,
-            text: format!(
-                "Command authority for {name} lapsed: {} at {} did not reconnect. PX4 keeps flying its mode.",
-                lapsed.holder.username, lapsed.holder.station
-            ),
+            text: skywin_proto::api::Text::new("Command authority for {name} lapsed: {user} at {station} did not reconnect. PX4 keeps flying its mode.")
+                .var("name", name.as_str())
+                .var("user", lapsed.holder.username.as_str())
+                .var("station", lapsed.holder.station.as_str()),
         });
     }
 
@@ -543,6 +607,11 @@ fn state_tick(app: &App) {
             if let Some(v) = store.get(a.system_id) {
                 a.what_next = skywin_whatnext::evaluate(&app.px4_maps, a.autopilot_version.as_deref(), &v.params, a);
                 a.time_on_station_s = skywin_whatnext::time_on_station_s(&app.px4_maps, a.autopilot_version.as_deref(), &v.params, a);
+                if let Some(s) = app.links.signer() {
+                    let mut st = s.state(a.system_id, now);
+                    st.enforce = v.params.get(SIGN_PARAM).filter(|p| (0.0..=255.0).contains(*p)).map(|p| *p as u8);
+                    a.signing = Some(st);
+                }
             }
         }
     }
@@ -560,8 +629,8 @@ fn state_tick(app: &App) {
         }
     }
     // The payload's video: link status, footprint and frame centre.
-    if let Some(v) = &app.video {
-        for a in aircraft.iter_mut().filter(|a| a.system_id == v.cfg.aircraft) {
+    for a in aircraft.iter_mut() {
+        if let Some(v) = app.video_for(a.system_id) {
             a.video = Some(v.state(a, utc));
         }
     }

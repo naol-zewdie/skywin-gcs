@@ -1,0 +1,33 @@
+name: release
+
+# A release is built from a version tag (v1.0.0), tested, packed and signed (SE-05). The
+# signed package is attached to the run; stations verify it before installing.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-2022
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build, test, pack and sign
+        shell: pwsh
+        env:
+          SKYWIN_RELEASE_KEY: ${{ secrets.SKYWIN_RELEASE_KEY }}
+        run: .\scripts\build-release.ps1 -Version ("${{ github.ref_name }}".TrimStart("v"))
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skywin-gcs-${{ github.ref_name }}
+          path: dist-release/skywin-gcs-*
+          if-no-files-found: error

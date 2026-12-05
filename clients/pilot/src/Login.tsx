@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { AircraftMark, unlockAudio, type ConnState, type CoreClient } from "@skywin/shared";
+import { t, tr, AircraftMark, unlockAudio, type ConnState, type CoreClient } from "@skywin/shared";
 import { PROFILES, type Profile } from "./profile";
+import { LanguageSelect } from "@skywin/shared/src/components/LanguageSelect";
 
 const STATION_KEY = "skywin.station";
 
@@ -47,44 +48,47 @@ export function Login({
         /* storage unavailable: the station name is just not remembered */
       }
     } else if (r.status === "error") {
-      setError(r.code === "bad_credentials" ? "That username and password don't match. Check them and try again." : r.message);
+      setError(r.code === "bad_credentials" ? t("That username and password don't match. Check them and try again.") : tr(r.message_tr, r.message));
     }
   };
 
   return (
     <div className="login">
       <form className="login-form" onSubmit={submit}>
-        <span className="login-mark">
-          <AircraftMark size={28} />
-        </span>
-        <h1>{PROFILES[profile].title}</h1>
+        <div className="login-top">
+          <span className="login-mark">
+            <AircraftMark size={28} />
+          </span>
+          <LanguageSelect />
+        </div>
+        <h1>{t(PROFILES[profile].title)}</h1>
         <p className="login-sub">
-          Sign in to {PROFILES[profile].verb} from <strong>{coreStation ?? "this field station"}</strong>.
+          {t("Sign in to {verb} from {station}.", { verb: t(PROFILES[profile].verb), station: coreStation ?? t("this field station") })}
         </p>
 
         <div className="field">
-          <span id="profile-label">Station type</span>
+          <span id="profile-label">{t("Station type")}</span>
           <div className="segmented" role="radiogroup" aria-labelledby="profile-label">
             {(Object.keys(PROFILES) as Profile[]).map((p) => (
               <button key={p} type="button" role="radio" aria-checked={profile === p} className={profile === p ? "on" : ""} onClick={() => onProfile(p)}>
-                {PROFILES[p].label}
+                {t(PROFILES[p].label)}
               </button>
             ))}
           </div>
-          <small>{PROFILES[profile].hint}</small>
+          <small>{t(PROFILES[profile].hint)}</small>
         </div>
 
         <label className="field">
-          <span>Username</span>
+          <span>{t("Username")}</span>
           <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
         </label>
         <label className="field">
-          <span>Password</span>
+          <span>{t("Password")}</span>
           <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
         </label>
         <label className="field">
-          <span>Station name</span>
-          <small>Identifies this screen in the audit log and in command handovers.</small>
+          <span>{t("Station name")}</span>
+          <small>{t("Identifies this screen in the audit log and in command handovers.")}</small>
           <input value={station} onChange={(e) => setStation(e.target.value)} pattern="[A-Za-z0-9_\-]{1,32}" required />
         </label>
 
@@ -94,16 +98,16 @@ export function Login({
           </p>
         )}
         <button className="btn primary wide" disabled={busy || conn !== "open"}>
-          {busy ? "Signing in…" : "Sign in"}
+          {busy ? t("Signing in…") : t("Sign in")}
         </button>
 
         <p className={`core-status ${conn}`} role="status">
           <span className="link-dot" aria-hidden="true" />
           {conn === "open"
-            ? `Connected to the core service, version ${coreVersion}`
+            ? t("Connected to the core service, version {v}", { v: coreVersion ?? "?" })
             : conn === "connecting"
-              ? "Connecting to the core service…"
-              : "The core service is not reachable. Retrying every few seconds."}
+              ? t("Connecting to the core service…")
+              : t("The core service is not reachable. Retrying every few seconds.")}
         </p>
       </form>
     </div>

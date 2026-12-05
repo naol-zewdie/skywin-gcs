@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+pub use crate::text::Text;
 
 // ---------------------------------------------------------------------------------------------
 // Roles, commands, modes
@@ -198,6 +199,99 @@ pub enum ClientMsg {
     MaintenanceDone { req_id: u32, aircraft: String, item: String, note: Option<String> },
     /// Take an aircraft out of service, or return it. Commander or admin.
     SetInMaintenance { req_id: u32, aircraft: String, in_maintenance: bool, note: Option<String> },
+    /// MAVLink signing keys held by this station (admin; SE-03). Ids only, never keys.
+    SigningKeys { req_id: u32 },
+    /// Generate the first key for an aircraft (admin). It waits as pending until loaded.
+    GenerateKey { req_id: u32, aircraft: u8 },
+    /// Generate a new key to replace the active one (admin), for one aircraft or, with
+    /// `aircraft` null, every aircraft with a key (for example after a lost laptop).
+    RotateKey { req_id: u32, aircraft: Option<u8>, reason: String },
+    /// Load the pending key onto the aircraft, or confirm by hand that it is loaded (admin;
+    /// through the command service, tier 3).
+    Signing { req_id: u32, aircraft: u8, action: SigningAction },
+}
+
+/// Signing actions that reach the aircraft or change which key the station signs with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum SigningAction {
+    /// Send the pending key to the aircraft (SETUP_SIGNING). On the ground and disarmed only.
+    LoadKey,
+    /// Make the pending key active without seeing the aircraft sign with it (for an aircraft
+    /// that does not sign its own messages). On the ground and disarmed only.
+    ConfirmKeyLoaded,
+}
+
+impl SigningAction {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::LoadKey => "load_key",
+            Self::ConfirmKeyLoaded => "confirm_key_loaded",
+        }
+    }
+}
+
+/// One signing key, without the key itself.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct SigningKeyMeta {
+    /// First 8 bytes of the key's SHA-256, in hex.
+    pub id: String,
+    #[ts(type = "number")]
+    pub created_utc_ms: u64,
+    pub created_by: String,
+    /// When the aircraft was seen holding it, or an admin confirmed it.
+    #[ts(type = "number | null")]
+    pub loaded_utc_ms: Option<u64>,
+    /// Why it replaces the previous key (rotation).
+    pub reason: Option<String>,
+}
+
+/// A key no longer in use.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct SigningKeyRetired {
+    pub key: SigningKeyMeta,
+    #[ts(type = "number")]
+    pub ended_utc_ms: u64,
+    /// "replaced" (was active) or "discarded" (was pending, never loaded).
+    pub ended: String,
+    pub end_reason: Option<String>,
+}
+
+/// One aircraft's keys at this station.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct SigningKeyInfo {
+    pub aircraft: u8,
+    pub name: String,
+    pub active: Option<SigningKeyMeta>,
+    pub pending: Option<SigningKeyMeta>,
+    pub history: Vec<SigningKeyRetired>,
+}
+
+impl Reply {
+    /// Done, with an optional translatable detail.
+    pub fn ok(detail: Option<Text>) -> Self {
+        Reply::Ok { detail: detail.as_ref().map(Text::render), detail_tr: detail }
+    }
+
+    pub fn error(code: &str, message: impl Into<Text>) -> Self {
+        let m: Text = message.into();
+        Reply::Error { code: code.into(), message: m.render(), message_tr: Some(m) }
+    }
+
+    pub fn result(outcome: CommandOutcome, detail: impl Into<Text>) -> Self {
+        let d: Text = detail.into();
+        Reply::CommandResult { outcome, detail: d.render(), detail_tr: Some(d) }
+    }
+}
+
+impl ServerMsg {
+    pub fn notice(level: u8, text: Text) -> Self {
+        ServerMsg::Notice { level, text: text.render(), text_tr: Some(text) }
+    }
 }
 
 impl ClientMsg {
@@ -209,6 +303,10 @@ impl ClientMsg {
             | Self::Command { req_id, .. }
             | Self::Authority { req_id, .. }
             | Self::Payload { req_id, .. }
+            | Self::SigningKeys { req_id }
+            | Self::GenerateKey { req_id, .. }
+            | Self::RotateKey { req_id, .. }
+            | Self::Signing { req_id, .. }
             | Self::AddPoi { req_id, .. }
             | Self::RemovePoi { req_id, .. }
             | Self::Geolocate { req_id, .. }
@@ -282,6 +380,11 @@ pub struct ConfirmRequest {
     pub effect: String,
     /// Consequence shown in red for tier 3.
     pub warning: Option<String>,
+    /// `effect` and `warning` as translatable text (NF-07).
+    #[serde(default)]
+    pub effect_tr: Text,
+    #[serde(default)]
+    pub warning_tr: Option<Text>,
     pub reason_required: bool,
     #[ts(type = "number")]
     pub expires_in_ms: u64,
@@ -294,11 +397,26 @@ pub struct ConfirmRequest {
 #[serde(tag = "status", rename_all = "snake_case")]
 #[ts(export)]
 pub enum Reply {
-    Ok { detail: Option<String> },
+    /// `*_tr` fields carry the same text as a translatable [`Text`] (NF-07).
+    Ok {
+        detail: Option<String>,
+        #[serde(default)]
+        detail_tr: Option<Text>,
+    },
     LoggedIn { session: SessionInfo },
-    ConfirmRequired { confirm: ConfirmRequest },
-    CommandResult { outcome: CommandOutcome, detail: String },
-    Error { code: String, message: String },
+    ConfirmRequired { confirm: Box<ConfirmRequest> },
+    CommandResult {
+        outcome: CommandOutcome,
+        detail: String,
+        #[serde(default)]
+        detail_tr: Option<Text>,
+    },
+    Error {
+        code: String,
+        message: String,
+        #[serde(default)]
+        message_tr: Option<Text>,
+    },
     Templates { templates: Vec<TemplateInfo>, procedures: Vec<ProcedureInfo> },
     MissionPlanned { plan: Box<MissionPlan>, validation: ValidationReport },
     Records { records: Vec<RecordListItem> },
@@ -309,6 +427,8 @@ pub enum Reply {
     /// The core's SDP answer to `video_offer`.
     VideoAnswer { sdp: String },
     Bookmarked { bookmark: Box<Bookmark> },
+    /// Signing keys held by this station (`signing` false: the station does not sign).
+    SigningKeys { signing: bool, keys: Vec<SigningKeyInfo> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -320,7 +440,12 @@ pub enum ServerMsg {
     Snapshot { snapshot: Snapshot },
     Alerts { alerts: Vec<Alert>, log: Vec<LogEntry> },
     /// Something happened that this session must know now (e.g. authority taken over).
-    Notice { level: u8, text: String },
+    Notice {
+        level: u8,
+        text: String,
+        #[serde(default)]
+        text_tr: Option<Text>,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -462,11 +587,45 @@ pub struct VideoState {
     pub readout: Option<KlvReadout>,
 }
 
+/// MAVLink message signing for one aircraft (SE-03).
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
+#[ts(export)]
+pub struct SigningState {
+    /// Id of the key this station signs with (a hash prefix, never the key). `null`: no key,
+    /// frames to this aircraft go unsigned.
+    pub key_id: Option<String>,
+    /// A new key generated but not yet seen on the aircraft.
+    pub pending_key_id: Option<String>,
+    /// Frames from the aircraft over the last 10 s: with a valid signature, with a signature
+    /// that fails (another key, or a replay), and without one.
+    pub valid: u32,
+    pub invalid: u32,
+    pub unsigned: u32,
+    /// The aircraft's MAV_SIGN_CFG: 0 signing off, 1 on except over USB, 2 always. `null`
+    /// until read.
+    pub enforce: Option<u8>,
+}
+
+/// The frame a gimbal reports its yaw in (GIMBAL_DEVICE_ATTITUDE_STATUS flags).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum GimbalYawFrame {
+    /// Relative to the aircraft heading (the nose).
+    Vehicle,
+    /// Relative to north.
+    Earth,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Default)]
 #[ts(export)]
 pub struct GimbalState {
     pub pitch_deg: Option<f32>,
+    /// Yaw in the frame `yaw_frame` names: from the aircraft nose, or from north.
     pub yaw_deg: Option<f32>,
+    /// What `yaw_deg` is measured from, from the gimbal's own flags. `null` when the flags
+    /// contradict each other (both frames set); the camera pose is then unknown.
+    pub yaw_frame: Option<GimbalYawFrame>,
     pub recording: bool,
     pub photos: u32,
     pub freshness: Freshness,
@@ -542,6 +701,8 @@ pub struct AircraftState {
     /// Camera and gimbal authority (usually the payload station).
     pub payload_authority: Option<AuthorityHolder>,
     pub gimbal: Option<GimbalState>,
+    /// MAVLink signing (SE-03), when the station signs. `null` when signing is not configured.
+    pub signing: Option<SigningState>,
     /// Video from this aircraft's payload, when the station receives it (`video:` config).
     pub video: Option<VideoState>,
     /// Last few positions (lat, lon) for the track line, oldest first.
@@ -685,6 +846,11 @@ pub struct Alert {
     pub title: String,
     /// Recommended action, always present.
     pub action: String,
+    /// `title` and `action` as translatable text (NF-07).
+    #[serde(default)]
+    pub title_tr: Text,
+    #[serde(default)]
+    pub action_tr: Text,
     /// Raw source (PX4 STATUSTEXT, measured value), shown on click.
     pub raw: Option<String>,
     pub count: u32,
@@ -706,6 +872,8 @@ pub struct LogEntry {
     pub level: u8,
     pub aircraft: Option<u8>,
     pub text: String,
+    #[serde(default)]
+    pub text_tr: Text,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1025,6 +1193,8 @@ pub struct WhatNext {
     pub event: FailsafeEvent,
     /// "Link lost now: hold 10 s, then return home at 60 m, about 4 min".
     pub text: String,
+    #[serde(default)]
+    pub text_tr: Text,
     /// The parameters used, e.g. "NAV_DLL_ACT=2, COM_DL_LOSS_T=10 s".
     pub source: String,
     /// Unknown: a parameter or the PX4 version is not in the mapping. Never a guess.
@@ -1128,6 +1298,9 @@ pub struct FleetAircraft {
     pub state: FleetState,
     /// Why the state is what it is ("Airframe inspection overdue", "FlightLens: problem").
     pub reasons: Vec<String>,
+    /// `reasons` as translatable text (NF-07).
+    #[serde(default)]
+    pub reasons_tr: Vec<Text>,
     pub flights: u32,
     pub hours: f32,
     #[ts(type = "number | null")]
@@ -1172,7 +1345,7 @@ mod tests {
     fn reply_serialises_with_status_tag() {
         let s = serde_json::to_string(&ServerMsg::Reply {
             req_id: 9,
-            reply: Reply::CommandResult { outcome: CommandOutcome::NoAuthority, detail: "x".into() },
+            reply: Reply::result(CommandOutcome::NoAuthority, "x"),
         })
         .unwrap();
         assert!(s.contains(r#""type":"reply""#) && s.contains(r#""status":"command_result""#));

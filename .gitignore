@@ -14,3 +14,6 @@ __pycache__/
 # Local tools (portable PostgreSQL for the operations server tests/demo).
 /tools/
 /data-ops-demo/
+/dist-release/
+# Release signing private keys never enter the repository (SE-05).
+*.key
