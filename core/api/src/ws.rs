@@ -25,6 +25,7 @@ pub fn router(app: Arc<App>) -> Router {
     let mut r = Router::new()
         .route("/ws", get(upgrade))
         .route("/api/health", get(health))
+        .route("/maps/{area}/{z}/{x}/{y}", get(crate::maps::tile))
         .with_state(app.clone());
     if let Some(dir) = &app.cfg.static_dir
         && dir.join("index.html").exists() {
@@ -81,6 +82,7 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
             schema_version: skywin_proto::SCHEMA_VERSION,
             core_version: skywin_proto::CORE_VERSION.into(),
             station_name: app.cfg.station_name.clone(),
+            maps: crate::maps::areas(&app.maps),
         },
     );
 

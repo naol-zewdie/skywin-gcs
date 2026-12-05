@@ -1,0 +1,17 @@
+[package]
+name = "skywin-maps"
+description = "Offline map packages (NF-05, ADR 0004): PMTiles raster tiles and elevation per operating area, signed like releases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "skywin-maps"
+path = "src/main.rs"
+
+[dependencies]
+skywin-release = { path = "../release" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap = { version = "4", features = ["derive"] }

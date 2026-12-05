@@ -85,6 +85,8 @@ pub fn config(name: &str, links: Vec<(&str, LinkRole, u16)>) -> Config {
         stale_after: Default::default(),
         signing: None,
         release_keys_dir: repo.join("config/release-keys"),
+        maps_dir: None,
+        map_keys_dir: None,
         signing_passphrase: None,
     }
 }

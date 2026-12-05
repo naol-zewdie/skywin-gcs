@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CoreClient, defaultCoreUrl, type Alert, type ConnState, type LogEntry, type SessionInfo, type Snapshot, type Text } from "@skywin/shared";
+import { CoreClient, defaultCoreUrl, type Alert, type ConnState, type LogEntry, type SessionInfo, type Snapshot, type Text, type MapArea } from "@skywin/shared";
 
 export interface Notice {
   id: number;
@@ -22,9 +22,11 @@ export interface CoreState {
   dismissNotice: (id: number) => void;
   station: string | null;
   coreVersion: string | null;
+  maps: MapArea[];
 }
 
 let noticeId = 1;
+const NO_MAPS: MapArea[] = [];
 
 export function useCore(): CoreState {
   const client = useMemo(() => new CoreClient(defaultCoreUrl()), []);
@@ -35,7 +37,7 @@ export function useCore(): CoreState {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [log, setLog] = useState<LogEntry[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
-  const [hello, setHello] = useState<{ station: string; version: string } | null>(null);
+  const [hello, setHello] = useState<{ station: string; version: string; maps: MapArea[] } | null>(null);
 
   useEffect(() => {
     const offs = [
@@ -50,7 +52,7 @@ export function useCore(): CoreState {
         setLog(a.log);
       }),
       client.on("notice", (n) => setNotices((v) => [...v, { id: noticeId++, ...n }])),
-      client.on("hello", (h) => setHello({ station: h.station_name, version: h.core_version })),
+      client.on("hello", (h) => setHello({ station: h.station_name, version: h.core_version, maps: h.maps ?? [] })),
     ];
     client.connect();
     return () => {
@@ -71,5 +73,7 @@ export function useCore(): CoreState {
     dismissNotice: (id) => setNotices((v) => v.filter((n) => n.id !== id)),
     station: hello?.station ?? null,
     coreVersion: hello?.version ?? null,
+    /** Offline map areas installed on the core (NF-05). */
+    maps: hello?.maps ?? NO_MAPS,
   };
 }

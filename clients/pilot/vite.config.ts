@@ -11,6 +11,7 @@ export default defineConfig({
     proxy: {
       "/ws": { target: "ws://127.0.0.1:8710", ws: true },
       "/api": { target: "http://127.0.0.1:8710" },
+      "/maps": { target: "http://127.0.0.1:8710" },
     },
   },
   build: { chunkSizeWarningLimit: 1500 },

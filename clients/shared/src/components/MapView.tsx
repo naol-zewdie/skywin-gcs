@@ -1,6 +1,6 @@
 // Map: aircraft, heading, track, home and range rings. Works with no network: the default
-// basemap is a plain themed canvas; the online OpenStreetMap layer is opt-in. Offline tile
-// packages (PMTiles) arrive with the offline map pipeline in phase 3.
+// basemap is a plain themed canvas; the offline map areas installed on the core (NF-05) are
+// drawn on it, and the online OpenStreetMap layer is opt-in.
 
 import { useEffect, useRef, useState } from "react";
 import maplibregl, { type GeoJSONSource, type Map as MlMap, type StyleSpecification } from "maplibre-gl";
@@ -10,12 +10,14 @@ import type { MissionItem } from "../schema/MissionItem";
 import type { Poi } from "../schema/Poi";
 import type { GeoPoint } from "../schema/GeoPoint";
 import type { VideoState } from "../schema/VideoState";
+import type { MapArea } from "../schema/MapArea";
 import { Icon } from "./Icon";
 import { t } from "../i18n";
 import { UNIT_SYSTEMS, useUnitSystem } from "../units";
 import { addFootprint, trailFeatures, type TrailEntry } from "../trail";
 
 const RINGS_M = [100, 250, 500, 1000];
+const NO_AREAS: MapArea[] = [];
 
 /** Points the operator is drawing for a mission (cyan: operator-set values). */
 export interface Drawing {
@@ -194,9 +196,12 @@ export function MapView({
   pois,
   target,
   onClick,
+  maps,
 }: {
   a: AircraftState | null;
   theme: string;
+  /** Offline map areas installed on the core; their tiles come from it. */
+  maps?: MapArea[];
   route?: MissionItem[] | null;
   drawing?: Drawing | null;
   pois?: Poi[];
@@ -215,6 +220,9 @@ export function MapView({
   const plane = useRef<maplibregl.Marker | null>(null);
   const home = useRef<maplibregl.Marker | null>(null);
   const [online, setOnline] = useState(false);
+  const [offline, setOffline] = useState(true);
+  const areas = maps ?? NO_AREAS;
+  const areasKey = areas.map((m) => `${m.area}@${m.version}`).join(",");
   const [follow, setFollow] = useState(true);
   const [ready, setReady] = useState(false);
   const centred = useRef(false);
@@ -280,6 +288,35 @@ export function MapView({
       m.setLayoutProperty("osm", "visibility", online ? "visible" : "none");
     });
   }, [theme, online, ready]);
+
+  // Offline areas: one raster source and layer each, under the overlays. Tiles come from the
+  // core (installed areas change only with a core restart, so this runs once per hello).
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !ready) return;
+    for (const a of areas) {
+      const id = `offline-${a.area}`;
+      if (m.getSource(id)) continue;
+      m.addSource(id, {
+        type: "raster",
+        tiles: [`${location.origin}/maps/${encodeURIComponent(a.area)}/{z}/{x}/{y}`],
+        tileSize: 256,
+        minzoom: a.min_zoom,
+        maxzoom: a.max_zoom,
+        bounds: a.bounds,
+        attribution: `${a.name} ${a.version}: ${a.attribution}`,
+      });
+      m.addLayer({ id, type: "raster", source: id, paint: { "raster-opacity": 0.95 } }, "osm");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by area and version
+  }, [ready, areasKey]);
+
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !ready) return;
+    for (const a of areas) if (m.getLayer(`offline-${a.area}`)) m.setLayoutProperty(`offline-${a.area}`, "visibility", offline ? "visible" : "none");
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by area and version
+  }, [ready, offline, areasKey]);
 
   useEffect(() => {
     const m = map.current;
@@ -378,6 +415,16 @@ export function MapView({
         <button className={`map-tool ${follow ? "on" : ""}`} onClick={() => setFollow((f) => !f)} aria-pressed={follow}>
           <Icon name="crosshair" size={16} /> {t("Follow aircraft")}
         </button>
+        {areas.length > 0 && (
+          <button
+            className={`map-tool ${offline ? "on" : ""}`}
+            onClick={() => setOffline((o) => !o)}
+            aria-pressed={offline}
+            title={t("Offline map installed on this station: {areas}", { areas: areas.map((a) => `${a.name} ${a.version}`).join(", ") })}
+          >
+            <Icon name="layers" size={16} /> {t("Offline map")}
+          </button>
+        )}
         <button
           className={`map-tool ${online ? "on" : ""}`}
           onClick={() => setOnline((o) => !o)}

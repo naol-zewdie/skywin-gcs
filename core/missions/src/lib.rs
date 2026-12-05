@@ -71,11 +71,19 @@ pub struct Missions {
     pub limits: Limits,
     plans: HashMap<String, MissionPlan>,
     status: HashMap<u8, MissionStatus>,
+    /// The installed offline maps, for coverage and terrain checks.
+    ground: Box<dyn validate::Ground + Send + Sync>,
 }
 
 impl Missions {
     pub fn new(templates: Vec<TemplateDef>, limits: Limits) -> Self {
-        Self { templates, limits, plans: HashMap::new(), status: HashMap::new() }
+        Self { templates, limits, plans: HashMap::new(), status: HashMap::new(), ground: Box::new(validate::NoGround) }
+    }
+
+    /// Validate against the station's installed offline maps.
+    pub fn with_ground(mut self, ground: Box<dyn validate::Ground + Send + Sync>) -> Self {
+        self.ground = ground;
+        self
     }
 
     /// Generate and validate. Parameters are clamped to the template's limits; missing ones
@@ -117,7 +125,7 @@ impl Missions {
             created_utc_ms: skywin_proto::time::utc_ms(),
             created_by: created_by.into(),
         };
-        let report = validate::validate(&plan, Some(home), battery_pct, &self.limits);
+        let report = validate::validate(&plan, Some(home), battery_pct, &self.limits, &*self.ground);
         self.plans.insert(plan.id.clone(), plan.clone());
         self.status.insert(
             aircraft,

@@ -104,6 +104,26 @@ Updates are never automatic. Install only between operations, with every aircraf
 
 Every install, rollback and refusal is written to the audit log.
 
+### Offline maps
+
+Map packages (one per operating area) are installed the same way, with the core stopped. They
+are signed with a map key; the station trusts the keys in `map_keys_dir` (default: the release
+keys).
+
+```powershell
+skywin-maps build --tiles D:\imagery\tiles --elevation D:\imagery\hgt --area addis --name "Addis Ababa" --version 1.0.0 --attribution "Source and licence" --key map.key --out D:\addis-1.0.0
+skywin-core maps install D:\addis-1.0.0 --by your-name
+skywin-core maps list
+skywin-core maps rollback addis --by your-name
+```
+
+`--tiles` is a folder of `z/x/y.png` (or `.jpg`, `.webp`; add `--tms` for TMS rows);
+`--elevation` holds 1 or 3 arc-second `.hgt` tiles. Packages live in `data\maps\<area>\`
+(`maps_dir`), with the previous version kept for rollback. The core checks every package when
+it starts and refuses to start if one has changed. Check after installing: the Offline map
+button lists the area, and a mission planned inside it shows "Offline map" and "Terrain
+clearance" as passed.
+
 ## 7. Data and backups
 
 Everything a station keeps is in `data\` (`data_dir`):
@@ -115,6 +135,7 @@ Everything a station keeps is in `data\` (`data_dir`):
 | `signing\keys.json` | Encrypted signing keys (`signing.keys_file`). |
 | `records\` | Mission records, flight logs, video exports. |
 | `sessions\` | Telemetry logs per session. |
+| `maps\` | Installed offline map packages (`maps_dir`). |
 | `core.lock` | Held while the core runs. |
 
 Back up `data\` and `config\` after each day of operations, with the core stopped, to a

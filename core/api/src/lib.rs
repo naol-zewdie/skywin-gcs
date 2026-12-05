@@ -6,6 +6,7 @@
 pub mod config;
 mod keys;
 pub mod update;
+pub mod maps;
 mod ops;
 pub use skywin_tls as tls;
 pub mod export;
@@ -68,6 +69,8 @@ pub struct App {
     // Phase 3
     /// Versioned PX4 parameter mappings (what-next engine).
     pub px4_maps: Vec<skywin_whatnext::Mapping>,
+    /// Offline map areas installed on this station (NF-05).
+    pub maps: Arc<skywin_maps::InstalledMaps>,
     pub maintenance: skywin_records::fleet::Rules,
 
     // Phase 4
@@ -324,10 +327,12 @@ pub async fn start(cfg: Config, users: UserStore) -> anyhow::Result<Core> {
     for v in cfg.video.clone() {
         video.push(video::Video::start(v).await?);
     }
+    let (maps, ground) = maps::load(&cfg).await.context("offline maps")?;
     let app = Arc::new(App {
         _lock: lock,
+        maps,
         alerts: Mutex::new(AlertEngine::new(cfg.alerts.clone())),
-        missions: Mutex::new(Missions::new(templates, cfg.mission_limits.clone())),
+        missions: Mutex::new(Missions::new(templates, cfg.mission_limits.clone()).with_ground(Box::new(ground))),
         cfg,
         links,
         vehicles,

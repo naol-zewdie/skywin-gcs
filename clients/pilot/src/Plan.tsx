@@ -2,7 +2,7 @@
 // Nothing reaches the aircraft from here except through "Upload", which the core confirms.
 
 import type { AircraftState, CheckStatus, MissionPlan, ParamSpec, TemplateInfo, ValidationReport } from "@skywin/shared";
-import { t, tk, Icon, distance } from "@skywin/shared";
+import { t, tk, tr, annotateSI, Icon, distance } from "@skywin/shared";
 
 export interface PlanDraft {
   template: TemplateInfo | null;
@@ -159,7 +159,7 @@ export function Plan({
             </div>
             <div>
               <dt>{t("Flight time")}</dt>
-              <dd className="num">about {Math.round(result.plan.duration_s / 60)} min</dd>
+              <dd className="num">{t("about {n} min", { n: Math.round(result.plan.duration_s / 60) })}</dd>
             </div>
             <div>
               <dt>{t("Mission items")}</dt>
@@ -171,8 +171,8 @@ export function Plan({
               <li key={c.name} className={`check-${c.status}`}>
                 <Icon name={CHECK_ICON[c.status]} size={16} />
                 <div>
-                  <strong>{c.name}</strong>
-                  <span>{c.detail}</span>
+                  <strong>{tr(c.name_tr, c.name)}</strong>
+                  <span>{annotateSI(tr(c.detail_tr, c.detail))}</span>
                 </div>
               </li>
             ))}
