@@ -5,6 +5,7 @@ import { Fragment, useState } from "react";
 import type { FleetState, IconName } from "@skywin/shared";
 import { Icon } from "@skywin/shared/src/components/Icon";
 import { DASH } from "@skywin/shared/src/format";
+import { t, tk, tr } from "@skywin/shared/src/i18n";
 import type { FleetEntry, OpsApi } from "./api";
 import { ago, STATE_LABEL, stateCounts, utc, VERDICT_LABEL, versionState } from "./model";
 import { PageHead } from "./PageHead";
@@ -18,14 +19,14 @@ export function StateChip({ state }: { state: FleetState }) {
   return (
     <span className={`chip ${STATE_CLS[state]}`}>
       <Icon name={STATE_ICON[state]} size={13} />
-      {STATE_LABEL[state]}
+      {t(STATE_LABEL[state])}
     </span>
   );
 }
 
 export function Verdict({ v, url }: { v: string | null; url?: string | null }) {
   if (!v) return <span className="dim">{DASH}</span>;
-  const label = VERDICT_LABEL[v] ?? v;
+  const label = VERDICT_LABEL[v] ? t(VERDICT_LABEL[v]) : v;
   return url ? (
     <a className={`verdict v-${v}`} href={url} target="_blank" rel="noreferrer">
       {label}
@@ -40,8 +41,8 @@ function Detail({ a, now }: { a: FleetEntry; now: number }) {
     <div className="ac-detail">
       {a.reasons.length > 0 && (
         <ul className="reasons">
-          {a.reasons.map((r) => (
-            <li key={r}>{r}</li>
+          {a.reasons.map((r, i) => (
+            <li key={r}>{tr(a.reasons_tr?.[i], r)}</li>
           ))}
         </ul>
       )}
@@ -49,7 +50,7 @@ function Detail({ a, now }: { a: FleetEntry; now: number }) {
         {a.items.map((i) => (
           <div key={i.id} className={`item ${i.due ? "is-due" : ""}`}>
             <div className="item-head">
-              <span>{i.text}</span>
+              <span>{t(i.text)}</span>
               <span className="num">
                 {i.used.toFixed(1)} / {i.limit.toFixed(0)} {i.unit}
               </span>
@@ -57,15 +58,15 @@ function Detail({ a, now }: { a: FleetEntry; now: number }) {
             <div className="meter" aria-hidden="true">
               <span style={{ width: `${Math.min(100, (100 * i.used) / i.limit)}%` }} />
             </div>
-            <small className="dim">{i.last_done_utc_ms ? `Last done ${ago(i.last_done_utc_ms, now)}` : "Not recorded as done yet"}</small>
+            <small className="dim">{i.last_done_utc_ms ? t("Last done {age}", { age: ago(i.last_done_utc_ms, now) }) : t("Not recorded as done yet")}</small>
           </div>
         ))}
       </div>
       <div className="ac-links">
         <button className="link-btn" onClick={() => go("records", null, { aircraft: a.name })}>
-          Records for {a.name}
+          {t("Records for {name}", { name: a.name })}
         </button>
-        <span className="dim">Flown from {a.stations.join(", ") || DASH}</span>
+        <span className="dim">{t("Flown from {stations}", { stations: a.stations.join(", ") || DASH })}</span>
       </div>
     </div>
   );
@@ -81,14 +82,14 @@ export function FleetPage({ api }: { api: OpsApi }) {
 
   return (
     <>
-      <PageHead title="Fleet" sub="Every aircraft that has flown from a field station. States follow the maintenance rules and the last FlightLens verdict." load={load} now={now} />
+      <PageHead title={tk("Fleet")} sub={t("Every aircraft that has flown from a field station. States follow the maintenance rules and the last FlightLens verdict.")} load={load} now={now} />
       {outdated.length > 0 && (
         <p className="callout warn">
           <Icon name="alert" size={16} />
           <span>
-            Older software on {outdated.join(", ")}.{" "}
+            {t("Older software on {stations}.", { stations: outdated.join(", ") })}{" "}
             <a href="#/stations" className="link-btn">
-              See stations
+              {t("See stations")}
             </a>
           </span>
         </p>
@@ -104,7 +105,7 @@ export function FleetPage({ api }: { api: OpsApi }) {
             ))}
             <p className="summary-note">
               <Icon name="info" size={14} />
-              The server sees closed flights only, so aircraft in the air are not shown as flying here. Maintenance is recorded at the stations.
+              {t("The server sees closed flights only, so aircraft in the air are not shown as flying here. Maintenance is recorded at the stations.")}
             </p>
           </div>
 
@@ -112,20 +113,20 @@ export function FleetPage({ api }: { api: OpsApi }) {
             <table className="table">
               <thead>
                 <tr>
-                  <th>Aircraft</th>
-                  <th>State</th>
-                  <th className="r">Flight hours</th>
-                  <th className="r">Flights</th>
-                  <th>Last flight</th>
-                  <th>Last FlightLens</th>
-                  <th aria-label="Expand" />
+                  <th>{t("Aircraft")}</th>
+                  <th>{t("State")}</th>
+                  <th className="r">{t("Flight hours")}</th>
+                  <th className="r">{t("Flights")}</th>
+                  <th>{t("Last flight")}</th>
+                  <th>{t("Last FlightLens")}</th>
+                  <th aria-label={t("Expand")} />
                 </tr>
               </thead>
               <tbody>
                 {f.aircraft.length === 0 && (
                   <tr>
                     <td colSpan={7} className="empty">
-                      No flights have reached the server yet.
+                      {t("No flights have reached the server yet.")}
                     </td>
                   </tr>
                 )}
@@ -136,7 +137,7 @@ export function FleetPage({ api }: { api: OpsApi }) {
                       <tr className={`clickable ${isOpen ? "is-open" : ""}`} onClick={() => setOpen(isOpen ? null : a.name)}>
                         <td>
                           <strong>{a.name}</strong>
-                          {a.reasons.length > 0 && !isOpen && <div className="row-reason">{a.reasons[0]}</div>}
+                          {a.reasons.length > 0 && !isOpen && <div className="row-reason">{tr(a.reasons_tr?.[0], a.reasons[0])}</div>}
                         </td>
                         <td>
                           <StateChip state={a.state} />
@@ -148,7 +149,7 @@ export function FleetPage({ api }: { api: OpsApi }) {
                           <Verdict v={a.last_verdict} url={a.last_report_url} />
                         </td>
                         <td className="r">
-                          <button className="icon-btn" aria-expanded={isOpen} aria-label={`${isOpen ? "Hide" : "Show"} maintenance for ${a.name}`}>
+                          <button className="icon-btn" aria-expanded={isOpen} aria-label={isOpen ? t("Hide maintenance for {name}", { name: a.name }) : t("Show maintenance for {name}", { name: a.name })}>
                             <span className={`chev ${isOpen ? "up" : ""}`}>
                               <Icon name="chevron" size={16} />
                             </span>
@@ -169,14 +170,14 @@ export function FleetPage({ api }: { api: OpsApi }) {
             </table>
           </section>
 
-          <h2 className="section-title">Batteries</h2>
+          <h2 className="section-title">{t("Batteries")}</h2>
           <section className="card">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Battery</th>
-                  <th>Cycles</th>
-                  <th>Last used</th>
+                  <th>{t("Battery")}</th>
+                  <th>{t("Cycles")}</th>
+                  <th>{t("Last used")}</th>
                   <th />
                 </tr>
               </thead>
@@ -184,7 +185,7 @@ export function FleetPage({ api }: { api: OpsApi }) {
                 {f.batteries.length === 0 && (
                   <tr>
                     <td colSpan={4} className="empty">
-                      No battery numbers recorded yet. Stations record them in the pre-flight step.
+                      {t("No battery numbers recorded yet. Stations record them in the pre-flight step.")}
                     </td>
                   </tr>
                 )}
@@ -202,7 +203,7 @@ export function FleetPage({ api }: { api: OpsApi }) {
                       </span>
                     </td>
                     <td title={utc(b.last_used_utc_ms)}>{ago(b.last_used_utc_ms, now)}</td>
-                    <td className="r">{b.due && <span className="chip st-check">Retire</span>}</td>
+                    <td className="r">{b.due && <span className="chip st-check">{t("Retire")}</span>}</td>
                   </tr>
                 ))}
               </tbody>

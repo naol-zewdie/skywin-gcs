@@ -47,6 +47,9 @@
   values. Run `cargo test -p skywin-proto` to export the templates, then add their Amharic to
   `clients/shared/src/i18n-am.ts`. Station strings are wrapped in `t()`/`tk()`; the catalogue
   test (`clients/pilot/src/i18n.test.ts`) fails on a missing entry or a lost placeholder.
+  Operator text in procedures, templates and `maintenance.yaml` (`name`, `text`, `label`,
+  `description`) is exported as `DATA_TEXTS` and translated by its English: wrap it in `t()`
+  on the station, and keep the data files in English (a translation is not a version bump).
 - Status never relies on colour alone: pair it with a shape and text.
 
 ## Tests that need PostgreSQL

@@ -3,7 +3,7 @@
 import type { AircraftState, LinkStatus, SessionInfo } from "@skywin/shared";
 import { AircraftMark, Icon, modeLabel, num, staleTitle, utcClock, age, setUnitSystem, UNIT_SYSTEMS, useUnitSystem, type UnitSystem, t, useLanguage, tk } from "@skywin/shared";
 
-import { LanguageSelect } from "./LanguageSelect";
+import { LanguageSelect } from "@skywin/shared/src/components/LanguageSelect";
 
 export type Theme = "day" | "night" | "sunlight";
 

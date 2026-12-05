@@ -15,7 +15,9 @@ Phase 6: hardening.
   or on the sign-in page (NF-07). Alerts, the message log, confirmations and what-next lines
   written by the core are translated too: the core sends each as an English template with its
   values; command replies and notices to other stations too. The translation still needs review
-  by operators; procedures, templates and the operations pages are still English.
+  by operators. Procedure steps, mission templates and maintenance items are translated by their
+  English, so their versions do not change. The operations pages are translated too, with the
+  language picker on their sign-in page and sidebar.
 - Display units per station: metric, metric with km/h, or aviation (ft, kn, ft/min, NM). The
   core stays in SI; figures in core-written text keep their SI value with the converted one
   added.

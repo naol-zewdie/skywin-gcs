@@ -4,11 +4,12 @@
 import { describe, expect, it } from "vitest";
 import { AM } from "../../shared/src/i18n-am";
 import { t, tr } from "../../shared/src/i18n";
-import { CORE_TEXTS } from "../../shared/src/schema/CoreTexts";
+import { CORE_TEXTS, DATA_TEXTS } from "../../shared/src/schema/CoreTexts";
 
-// The station's sources as text (Vite reads them at test time).
+// The station's and the operations pages' sources as text (Vite reads them at test time).
 const FILES: Record<string, string> = {
   ...import.meta.glob(["./**/*.{ts,tsx}", "!./**/*.test.ts"], { query: "?raw", import: "default", eager: true }),
+  ...import.meta.glob(["../../ops/src/**/*.{ts,tsx}", "!../../ops/src/**/*.test.ts"], { query: "?raw", import: "default", eager: true }),
   ...import.meta.glob(["../../shared/src/**/*.{ts,tsx}", "!../../shared/src/**/*.test.ts", "!../../shared/src/schema/**", "!../../shared/src/i18n-am.ts"], {
     query: "?raw",
     import: "default",
@@ -35,6 +36,10 @@ describe("Amharic catalogue", () => {
     const missing = CORE_TEXTS.filter((k) => !(k in AM));
     expect(missing).toEqual([]);
   });
+  it("has every operator text in the procedures, templates and maintenance rules", () => {
+    const missing = DATA_TEXTS.filter((k) => !(k in AM));
+    expect(missing).toEqual([]);
+  });
   it("has every wrapped string", () => {
     const missing = [...keys.keys()].filter((k) => !(k in AM));
     expect(missing).toEqual([]);
@@ -44,7 +49,7 @@ describe("Amharic catalogue", () => {
     expect(broken).toEqual([]);
   });
   it("has no entries left from removed strings", () => {
-    const stale = Object.keys(AM).filter((k) => !keys.has(k) && !CORE_TEXTS.includes(k));
+    const stale = Object.keys(AM).filter((k) => !keys.has(k) && !CORE_TEXTS.includes(k) && !DATA_TEXTS.includes(k));
     expect(stale).toEqual([]);
   });
   it("translates and fills placeholders", () => {

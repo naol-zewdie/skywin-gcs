@@ -1,6 +1,6 @@
 // Language picker (NF-07). The label stays bilingual so an operator can find it in either language.
 
-import { LANGS, setLanguage, useLanguage, type Lang } from "@skywin/shared";
+import { LANGS, setLanguage, useLanguage, type Lang } from "../i18n";
 
 export function LanguageSelect({ className = "units-select" }: { className?: string }) {
   const lang = useLanguage();

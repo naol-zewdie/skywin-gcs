@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { t, tr, AircraftMark, unlockAudio, type ConnState, type CoreClient } from "@skywin/shared";
 import { PROFILES, type Profile } from "./profile";
-import { LanguageSelect } from "./LanguageSelect";
+import { LanguageSelect } from "@skywin/shared/src/components/LanguageSelect";
 
 const STATION_KEY = "skywin.station";
 

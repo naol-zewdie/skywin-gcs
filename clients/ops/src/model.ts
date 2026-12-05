@@ -3,23 +3,24 @@
 
 import type { FleetState } from "@skywin/shared";
 import { DASH } from "@skywin/shared/src/format";
+import { t, tk } from "@skywin/shared/src/i18n";
 import type { AuditRow, FleetEntry, FlightLensStatus, StationInfo } from "./api";
 
 export const STATE_LABEL: Record<FleetState, string> = {
-  ready: "Ready",
-  check_required: "Check required",
-  in_maintenance: "In maintenance",
-  flying: "Flying",
+  ready: tk("Ready"),
+  check_required: tk("Check required"),
+  in_maintenance: tk("In maintenance"),
+  flying: tk("Flying"),
 };
 
 export const VERDICT_LABEL: Record<string, string> = {
-  healthy: "Healthy",
-  attention: "Attention",
-  problem: "Problem",
-  insufficient_data: "Not enough data",
+  healthy: tk("Healthy"),
+  attention: tk("Attention"),
+  problem: tk("Problem"),
+  insufficient_data: tk("Not enough data"),
 };
 
-export const OUTCOME_LABEL: Record<string, string> = { completed: "Completed", partial: "Partial", aborted: "Aborted" };
+export const OUTCOME_LABEL: Record<string, string> = { completed: tk("Completed"), partial: tk("Partial"), aborted: tk("Aborted") };
 
 /** Aircraft per state, in the order the summary shows them (worst first). */
 export function stateCounts(aircraft: FleetEntry[]): { state: FleetState; n: number }[] {
@@ -28,13 +29,13 @@ export function stateCounts(aircraft: FleetEntry[]): { state: FleetState; n: num
 }
 
 /** "just now", "4 min ago", "3 h ago", "2 days ago", or "never". */
-export function ago(t: number | null | undefined, now: number): string {
-  if (t === null || t === undefined) return "never";
-  const s = Math.max(0, (now - t) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  if (s < 48 * 3600) return `${Math.round(s / 3600)} h ago`;
-  return `${Math.round(s / 86400)} days ago`;
+export function ago(at: number | null | undefined, now: number): string {
+  if (at === null || at === undefined) return t("never");
+  const s = Math.max(0, (now - at) / 1000);
+  if (s < 60) return t("just now");
+  if (s < 3600) return t("{n} min ago", { n: Math.round(s / 60) });
+  if (s < 48 * 3600) return t("{n} h ago", { n: Math.round(s / 3600) });
+  return t("{n} days ago", { n: Math.round(s / 86400) });
 }
 
 /** "2026-12-01 14:03 UTC". Operations work in UTC, like the audit log. */
@@ -87,10 +88,18 @@ export function versionState(station: string | null, server: string | null): "cu
 export function flightlensLine(s: FlightLensStatus | null): { text: string; warn: boolean } | null {
   if (!s) return null;
   if (s.waiting === 0) return null;
-  const n = s.waiting === 1 ? "1 flight log waits" : `${s.waiting} flight logs wait`;
-  if (!s.configured) return { text: `${n} for FlightLens. FlightLens is not set up on this server, so only stations that reach it themselves get verdicts.`, warn: true };
-  if (s.last_error) return { text: `${n} for FlightLens: ${s.last_error}`, warn: true };
-  return { text: `${n} for FlightLens analysis.`, warn: false };
+  const n = s.waiting;
+  if (!s.configured)
+    return {
+      text:
+        n === 1
+          ? t("1 flight log waits for FlightLens. FlightLens is not set up on this server, so only stations that reach it themselves get verdicts.")
+          : t("{n} flight logs wait for FlightLens. FlightLens is not set up on this server, so only stations that reach it themselves get verdicts.", { n }),
+      warn: true,
+    };
+  if (s.last_error)
+    return { text: n === 1 ? t("1 flight log waits for FlightLens: {error}", { error: s.last_error }) : t("{n} flight logs wait for FlightLens: {error}", { n, error: s.last_error }), warn: true };
+  return { text: n === 1 ? t("1 flight log waits for FlightLens analysis.") : t("{n} flight logs wait for FlightLens analysis.", { n }), warn: false };
 }
 
 /** A station the server has not heard from for a day may be off, offline or misconfigured. */
@@ -101,22 +110,22 @@ export function stationQuiet(s: StationInfo, now: number): boolean {
 }
 
 const KIND_LABEL: Record<string, string> = {
-  core_start: "Core started",
-  login: "Signed in",
-  login_failed: "Sign-in refused",
-  logout: "Signed out",
-  command: "Command",
-  authority: "Authority",
-  alert_ack: "Alert acknowledged",
-  maintenance_done: "Maintenance done",
-  maintenance_status: "Service status",
-  poi: "Point marked",
-  poi_removed: "Point removed",
-  payload: "Payload command",
+  core_start: tk("Core started"),
+  login: tk("Signed in"),
+  login_failed: tk("Sign-in refused"),
+  logout: tk("Signed out"),
+  command: tk("Command"),
+  authority: tk("Authority"),
+  alert_ack: tk("Alert acknowledged"),
+  maintenance_done: tk("Maintenance done"),
+  maintenance_status: tk("Service status"),
+  poi: tk("Point marked"),
+  poi_removed: tk("Point removed"),
+  payload: tk("Payload command"),
 };
 
 export function kindLabel(kind: string): string {
-  return KIND_LABEL[kind] ?? kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+  return KIND_LABEL[kind] ? t(KIND_LABEL[kind]) : kind.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }
 
 /** One line for an audit entry's detail, readable without opening the JSON. */
@@ -127,7 +136,7 @@ export function auditSummary(e: AuditRow): string {
     case "maintenance_done":
       return [s("aircraft"), s("item")?.replace(/_/g, " "), s("note")].filter(Boolean).join(" · ");
     case "maintenance_status":
-      return `${s("aircraft") ?? "?"} ${d.in_maintenance ? "out of service" : "back in service"}${s("note") ? ` · ${s("note")}` : ""}`;
+      return `${(d.in_maintenance ? t("{aircraft} out of service", { aircraft: s("aircraft") ?? "?" }) : t("{aircraft} back in service", { aircraft: s("aircraft") ?? "?" }))}${s("note") ? ` · ${s("note")}` : ""}`;
     case "command":
     case "authority":
     case "payload":
@@ -146,7 +155,7 @@ export function auditSummary(e: AuditRow): string {
 export const LIVE_STALE_MS = 5000;
 
 export type LiveState = "live" | "stale" | "offline";
-export const LIVE_LABEL: Record<LiveState, string> = { live: "Live", stale: "No update", offline: "Offline" };
+export const LIVE_LABEL: Record<LiveState, string> = { live: tk("Live"), stale: tk("No update"), offline: tk("Offline") };
 
 /** Live while connected with a fresh snapshot; offline when the upload has closed. */
 export function liveState(s: { connected: boolean; age_ms: number | null }): LiveState {

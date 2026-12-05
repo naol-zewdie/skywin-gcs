@@ -9,6 +9,7 @@ import { Icon } from "@skywin/shared/src/components/Icon";
 import { DASH } from "@skywin/shared/src/format";
 import type { LiveStation, OpsApi } from "./api";
 import { go } from "./App";
+import { t, tk } from "@skywin/shared/src/i18n";
 import { liveState, LIVE_LABEL } from "./model";
 import { PageHead } from "./PageHead";
 import { useLoad, useNow } from "./useLoad";
@@ -46,7 +47,7 @@ function useRelayVideo(api: OpsApi, station: string, aircraft: number, enabled: 
       if (pc.connectionState === "connected") {
         setConn("live");
         setError(null);
-      } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") fail("Video connection lost");
+      } else if (pc.connectionState === "failed" || pc.connectionState === "disconnected") fail(t("Video connection lost"));
     };
     setConn("connecting");
     setFps(null);
@@ -95,19 +96,19 @@ function RelayVideo({ api, station, a, live }: { api: OpsApi; station: string; a
   const stale = v.freshness.stale;
   const slow = conn === "live" && fps != null && fps < SLOW_FPS;
   const status = !live
-    ? "Station offline"
+    ? t("Station offline")
     : stale
-      ? "No video from the payload"
+      ? t("No video from the payload")
       : conn === "live"
         ? slow
-          ? `Live · slow link, about ${Math.max(1, Math.round(fps))} frame/s`
-          : "Live"
+          ? t("Live · slow link, about {fps} frame/s", { fps: Math.max(1, Math.round(fps)) })
+          : t("Live")
         : conn === "connecting"
-          ? "Connecting…"
-          : (error ?? "Not connected");
+          ? t("Connecting…")
+          : (error ?? t("Not connected"));
   const tone = !live || stale || conn === "failed" ? "bad" : conn === "live" ? (slow ? "slow" : "ok") : "";
   return (
-    <section className="card live-video" aria-label="Payload video">
+    <section className="card live-video" aria-label={t("Payload video")}>
       <div className="live-video-head">
         <span className={`live-status ${tone}`} role="status">
           <span className="live-dot" aria-hidden="true" />
@@ -119,7 +120,7 @@ function RelayVideo({ api, station, a, live }: { api: OpsApi; station: string; a
         <span className="spacer" />
         {conn === "failed" && live && (
           <button className="btn small" onClick={reconnect}>
-            Retry
+            {t("Retry")}
           </button>
         )}
       </div>
@@ -132,18 +133,18 @@ function RelayVideo({ api, station, a, live }: { api: OpsApi; station: string; a
 
 function Readout({ a }: { a: AircraftState }) {
   const cells: [string, string, boolean?][] = [
-    ["Mode", modeLabel(a.mode)],
-    ["Altitude", num(a.alt_rel_m, 0, " m")],
-    ["Ground speed", num(a.groundspeed_ms, 1, " m/s")],
-    ["Battery", num(a.battery_pct, 0, "%"), a.battery_pct != null && a.battery_pct < 30],
-    ["On station", stationTime(a.time_on_station_s), a.time_on_station_s != null && a.time_on_station_s < 300],
-    ["From home", num(a.distance_home_m, 0, " m")],
+    [tk("Mode"), modeLabel(a.mode)],
+    [tk("Altitude"), num(a.alt_rel_m, 0, " m")],
+    [tk("Ground speed"), num(a.groundspeed_ms, 1, " m/s")],
+    [tk("Battery"), num(a.battery_pct, 0, "%"), a.battery_pct != null && a.battery_pct < 30],
+    [tk("On station"), stationTime(a.time_on_station_s), a.time_on_station_s != null && a.time_on_station_s < 300],
+    [tk("From home"), num(a.distance_home_m, 0, " m")],
   ];
   return (
     <dl className="live-readout">
       {cells.map(([k, v, warn]) => (
         <div key={k}>
-          <dt>{k}</dt>
+          <dt>{t(k)}</dt>
           <dd className={`num ${warn ? "t-warn" : ""}`}>{v}</dd>
         </div>
       ))}
@@ -163,20 +164,20 @@ export function LivePage({ api, theme, station, aircraft }: { api: OpsApi; theme
   return (
     <>
       <PageHead
-        title="Live"
-        sub="Aircraft as their stations see them, relayed through this server. Watch only: control stays with the station."
+        title={tk("Live")}
+        sub={t("Aircraft as their stations see them, relayed through this server. Watch only: control stays with the station.")}
         load={load}
         now={now}
       />
       {stations && stations.length === 0 && (
         <p className="callout ok">
           <Icon name="info" size={16} />
-          No station is sending live data. A station sends it while it can reach this server.
+          {t("No station is sending live data. A station sends it while it can reach this server.")}
         </p>
       )}
       {sel && (
         <div className="live">
-          <nav className="live-stations card" aria-label="Stations">
+          <nav className="live-stations card" aria-label={t("Stations")}>
             {stations!.map((s) => {
               const st = liveState(s);
               const n = s.snapshot?.aircraft.length ?? 0;
@@ -186,7 +187,7 @@ export function LivePage({ api, theme, station, aircraft }: { api: OpsApi; theme
                   <span className="live-st-main">
                     <strong>{s.station}</strong>
                     <small>
-                      {LIVE_LABEL[st]} · {n === 1 ? "1 aircraft" : `${n} aircraft`}
+                      {t(LIVE_LABEL[st])} · {n === 1 ? t("1 aircraft") : t("{n} aircraft", { n })}
                     </small>
                   </span>
                 </button>
@@ -195,7 +196,7 @@ export function LivePage({ api, theme, station, aircraft }: { api: OpsApi; theme
           </nav>
           <div className="live-body">
             {fleet.length > 1 && (
-              <div className="seg" role="tablist" aria-label="Aircraft">
+              <div className="seg" role="tablist" aria-label={t("Aircraft")}>
                 {fleet.map((x) => (
                   <button key={x.system_id} role="tab" aria-selected={x === a} className={x === a ? "on" : ""} onClick={() => go("live", sel.station, { aircraft: String(x.system_id) })}>
                     {x.name}
@@ -206,8 +207,13 @@ export function LivePage({ api, theme, station, aircraft }: { api: OpsApi; theme
             {state !== "live" && (
               <p className="callout warn">
                 <Icon name="alert" size={16} />
-                {state === "offline" ? "The station is not connected: this is its last known picture" : "No update from the station"}
-                {sel.age_ms != null && `, ${Math.round(sel.age_ms / 1000)} s old`}.
+                {sel.age_ms != null
+                  ? state === "offline"
+                    ? t("The station is not connected: this is its last known picture, {n} s old.", { n: Math.round(sel.age_ms / 1000) })
+                    : t("No update from the station, {n} s old.", { n: Math.round(sel.age_ms / 1000) })
+                  : state === "offline"
+                    ? t("The station is not connected: this is its last known picture.")
+                    : t("No update from the station.")}
               </p>
             )}
             {a ? (
@@ -221,7 +227,7 @@ export function LivePage({ api, theme, station, aircraft }: { api: OpsApi; theme
                 </div>
               </>
             ) : (
-              <p className="dim">This station has no aircraft connected.</p>
+              <p className="dim">{t("This station has no aircraft connected.")}</p>
             )}
           </div>
         </div>

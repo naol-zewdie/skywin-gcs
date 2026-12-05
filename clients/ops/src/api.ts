@@ -1,6 +1,7 @@
 // Operations-server API client. The session token lives for the browser tab only
 // (sessionStorage), and every 401 signs the user out with the server's reason.
 
+import { t } from "@skywin/shared/src/i18n";
 import type { BatteryInfo, FleetAircraft, LogSync, MissionOutcome, RecordSummary, SessionInfo, Snapshot } from "@skywin/shared";
 
 export type FleetEntry = FleetAircraft & { stations: string[] };
@@ -93,7 +94,7 @@ export class OpsApi {
       body: JSON.stringify({ username, password }),
     });
     const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new ApiError(r.status, body.error ?? `sign-in failed (${r.status})`);
+    if (!r.ok) throw new ApiError(r.status, body.error ?? t("Sign-in failed ({status}).", { status: r.status }));
     this.session = { token: body.token, user: body.user };
     try {
       sessionStorage.setItem(TOKEN_KEY, JSON.stringify(this.session));
@@ -119,16 +120,16 @@ export class OpsApi {
       if (body !== undefined) headers["content-type"] = "application/json";
       r = await fetch(path, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
     } catch {
-      throw new ApiError(0, "The operations server is not reachable.");
+      throw new ApiError(0, t("The operations server is not reachable."));
     }
     if (r.status === 401) {
       const body = await r.json().catch(() => ({}));
-      this.signOut(body.error ?? "Sign in again.");
-      throw new ApiError(401, body.error ?? "Sign in again.");
+      this.signOut(body.error ?? t("Sign in again."));
+      throw new ApiError(401, body.error ?? t("Sign in again."));
     }
     if (!r.ok) {
       const body = await r.json().catch(() => ({}));
-      throw new ApiError(r.status, body.error ?? `The server answered ${r.status}.`);
+      throw new ApiError(r.status, body.error ?? t("The server answered {status}.", { status: r.status }));
     }
     return r;
   }

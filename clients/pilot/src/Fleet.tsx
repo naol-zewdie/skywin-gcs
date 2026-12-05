@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import type { BatteryInfo, FleetAircraft, FleetState } from "@skywin/shared";
-import { t, tk, Icon, type IconName } from "@skywin/shared";
+import { t, tk, tr, Icon, type IconName } from "@skywin/shared";
 
 const STATE: Record<FleetState, { label: string; icon: IconName; cls: string }> = {
   ready: { label: tk("Ready"), icon: "check", cls: "st-ready" },
@@ -40,8 +40,8 @@ function Aircraft({
       </header>
       {a.reasons.length > 0 && (
         <ul className="fleet-reasons">
-          {a.reasons.map((r) => (
-            <li key={r}>{r}</li>
+          {a.reasons.map((r, i) => (
+            <li key={r}>{tr(a.reasons_tr?.[i], r)}</li>
           ))}
         </ul>
       )}
@@ -75,7 +75,7 @@ function Aircraft({
         {a.items.map((i) => (
           <li key={i.id} className={i.due ? "is-due" : ""}>
             <div className="maint-head">
-              <span>{i.text}</span>
+              <span>{t(i.text)}</span>
               <span className="num">
                 {i.used.toFixed(1)} / {i.limit.toFixed(0)} {i.unit}
               </span>

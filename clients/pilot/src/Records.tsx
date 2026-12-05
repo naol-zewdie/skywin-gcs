@@ -176,9 +176,9 @@ export function RecordView({ r, onClose }: { r: RecordSummary; onClose: () => vo
                 <li key={s.id}>
                   <Icon name="triangle" size={16} />
                   <div>
-                    <strong>{s.text}</strong>
+                    <strong>{t(s.text)}</strong>
                     <span>
-                      {s.override_reason}, by {s.by}
+                      {t("{reason}, by {who}", { reason: s.override_reason ?? "", who: s.by ?? "?" })}
                     </span>
                   </div>
                 </li>
@@ -202,7 +202,7 @@ export function RecordView({ r, onClose }: { r: RecordSummary; onClose: () => vo
             {r.steps.map((s) => (
               <li key={s.id} className={`step-${s.status}`}>
                 <Icon name={s.status === "passed" ? "check" : s.status === "overridden" ? "triangle" : s.status === "failed" ? "x" : "circle"} size={14} />
-                <span>{s.text}</span>
+                <span>{t(s.text)}</span>
                 {s.value != null && (
                   <span className="num dim">
                     {s.value} {s.unit}
@@ -228,7 +228,7 @@ export function RecordView({ r, onClose }: { r: RecordSummary; onClose: () => vo
         </section>
 
         <p className="record-foot">
-          {t("Record {id}. Core {core}, station {station}. Procedure {procedure} version {version}.", { id: r.id, core: r.core_version, station: r.station, procedure: r.procedure_name, version: r.procedure_version })}
+          {t("Record {id}. Core {core}, station {station}. Procedure {procedure} version {version}.", { id: r.id, core: r.core_version, station: r.station, procedure: t(r.procedure_name), version: r.procedure_version })}
           {r.tlog && <> {t("Telemetry log for FlightLens: {path}", { path: r.tlog })}</>}
         </p>
       </div>

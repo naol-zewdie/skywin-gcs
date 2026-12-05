@@ -27,7 +27,7 @@ const DRAW_HINT: Record<string, string> = {
 function Param({ spec, value, onChange }: { spec: ParamSpec; value: number; onChange: (v: number) => void }) {
   return (
     <label className="param">
-      <span>{spec.label}</span>
+      <span>{t(spec.label)}</span>
       <span className="stepper">
         <button type="button" onClick={() => onChange(Math.max(spec.min, value - spec.step))} aria-label={t("Lower {what}", { what: spec.label })}>
           −
@@ -40,7 +40,7 @@ function Param({ spec, value, onChange }: { spec: ParamSpec; value: number; onCh
           step={spec.step}
           value={value}
           onChange={(e) => onChange(Number(e.target.value))}
-          aria-label={spec.label}
+          aria-label={t(spec.label)}
         />
         {spec.unit && <span className="unit">{spec.unit}</span>}
         <button type="button" onClick={() => onChange(Math.min(spec.max, value + spec.step))} aria-label={t("Raise {what}", { what: spec.label })}>
@@ -101,8 +101,8 @@ export function Plan({
         <div className="choices" role="radiogroup" aria-label={t("Mission type")}>
           {templates.map((tpl) => (
             <button key={tpl.id} role="radio" aria-checked={tpl?.id === tpl.id} className={`choice ${tpl?.id === tpl.id ? "on" : ""}`} onClick={() => choose(tpl)}>
-              <strong>{tpl.name}</strong>
-              <span>{tpl.description}</span>
+              <strong>{t(tpl.name)}</strong>
+              <span>{t(tpl.description)}</span>
             </button>
           ))}
         </div>
@@ -149,7 +149,7 @@ export function Plan({
       {result && (
         <section className="rail-section">
           <div className="section-head">
-            <h3>{result.plan.template_name}</h3>
+            <h3>{t(result.plan.template_name)}</h3>
             <span className={`tag ${result.validation.ok ? "tag-ok" : "tag-crit"}`}>{result.validation.ok ? t("Ready to upload") : t("Needs changes")}</span>
           </div>
           <dl className="facts">

@@ -48,7 +48,7 @@ function StepRow({
       <StepIcon s={s} />
       <div className="step-main">
         <div className="step-title">
-          <span>{s.text}</span>
+          <span>{t(s.text)}</span>
           <span className="role">{s.kind === "auto" ? t("Automatic") : t(ROLE[s.role])}</span>
         </div>
         {s.detail && (s.kind === "auto" || s.status !== "passed") && <p className="step-detail">{s.detail}</p>}
@@ -77,7 +77,7 @@ function StepRow({
                   className="num"
                   value={value}
                   onChange={(e) => setValue(e.target.value)}
-                  aria-label={s.text}
+                  aria-label={t(s.text)}
                   placeholder={s.min != null && s.max != null ? `${s.min}–${s.max}` : ""}
                 />
                 {s.unit && <span className="unit">{s.unit}</span>}
@@ -109,7 +109,7 @@ function Phase({ p, ...rest }: { p: PhaseState } & Omit<Parameters<typeof StepRo
   return (
     <section className={`phase ${p.locked ? "is-locked" : ""} ${p.complete ? "is-complete" : ""}`}>
       <header className="phase-head">
-        <h4>{p.name}</h4>
+        <h4>{t(p.name)}</h4>
         {p.gates.length > 0 && <span className="tag">{t("Gates {commands}", { commands: p.gates.join(", ") })}</span>}
         <span className="phase-count num">
           {p.complete ? <Icon name="check" size={16} className="t-ok" /> : p.locked ? <Icon name="lock" size={14} /> : null}
@@ -188,7 +188,7 @@ export function Checklist({
         </p>
         {procedures.map((p) => (
           <button key={p.id} className="btn primary wide-sm" disabled={!flyer || busy} onClick={() => onStart(p.id, plannedMissionId)}>
-            {t("Start {name}", { name: p.name })}
+            {t("Start {name}", { name: t(p.name) })}
           </button>
         ))}
         {!flyer && <p className="dim small">{t("Pilots and commanders start checklists.")}</p>}
@@ -201,7 +201,7 @@ export function Checklist({
     <>
       <section className="rail-section run-head">
         <div>
-          <strong>{run.procedure_name}</strong>
+          <strong>{t(run.procedure_name)}</strong>
           <span className="dim small">
             {t("Version {version}, record {id}", { version: run.procedure_version, id: run.record_id })}
           </span>

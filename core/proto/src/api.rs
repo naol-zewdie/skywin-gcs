@@ -1298,6 +1298,9 @@ pub struct FleetAircraft {
     pub state: FleetState,
     /// Why the state is what it is ("Airframe inspection overdue", "FlightLens: problem").
     pub reasons: Vec<String>,
+    /// `reasons` as translatable text (NF-07).
+    #[serde(default)]
+    pub reasons_tr: Vec<Text>,
     pub flights: u32,
     pub hours: f32,
     #[ts(type = "number | null")]
