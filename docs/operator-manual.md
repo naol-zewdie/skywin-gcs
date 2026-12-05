@@ -144,7 +144,17 @@ before every flight: it is what the aircraft will do if you lose the station.
 1. Choose a template: area survey, corridor or patrol.
 2. Click the points on the map; set the parameters.
 3. Press **Plan and check**. The check reports problems (outside limits, too far, not enough
-   battery for the reserve) and things it cannot know, such as terrain, as "to check".
+   battery for the reserve) and things it cannot know as "to check".
+
+With an offline map installed for the area, two more checks use it:
+- **Offline map**: whether the whole route is inside an installed map. A route that leaves it
+  is "to check": the station would show no imagery there without a network.
+- **Terrain clearance**: the lowest height above the ground along the route, from the map's
+  elevation model, against the 20 m limit. The elevation model is accurate to about ±10 m;
+  the check states it. Without elevation for the whole route it is "to check", never a pass.
+
+The **Offline map** button on the map shows or hides the installed imagery; its tooltip names
+the installed areas. **Online map** uses OpenStreetMap and needs a network.
 
 ### 6.2 Checklist (Checklist tab)
 

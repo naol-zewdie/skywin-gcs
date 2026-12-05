@@ -204,6 +204,22 @@ pub fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
 /// Pack `src` (the built station files, including CHANGELOG.md and TEST-REPORT.txt) into a
 /// signed release at `out`, which must not exist yet.
 pub fn pack(src: &Path, version: &str, commit: Option<&str>, key: &SigningKey, out: &Path, now_utc_ms: u64) -> Result<Manifest, ReleaseError> {
+    pack_as(FORMAT, &[CHANGELOG, TEST_REPORT], src, version, commit, key, out, now_utc_ms)
+}
+
+/// [`pack`] for another kind of signed package (offline maps use `skywin-map`), with the files
+/// that kind requires at the top of `src`. A package of one format never verifies as another.
+#[allow(clippy::too_many_arguments)]
+pub fn pack_as(
+    format: &str,
+    required_files: &[&str],
+    src: &Path,
+    version: &str,
+    commit: Option<&str>,
+    key: &SigningKey,
+    out: &Path,
+    now_utc_ms: u64,
+) -> Result<Manifest, ReleaseError> {
     if parse_version(version).is_none() {
         return Err(ReleaseError::Invalid(format!("version {version:?} is not MAJOR.MINOR.PATCH")));
     }
@@ -211,7 +227,7 @@ pub fn pack(src: &Path, version: &str, commit: Option<&str>, key: &SigningKey, o
         return Err(ReleaseError::Invalid(format!("{} already exists", out.display())));
     }
     let names = walk(src)?;
-    for required in [CHANGELOG, TEST_REPORT] {
+    for required in required_files {
         if !names.iter().any(|n| n == required) {
             return Err(ReleaseError::Invalid(format!("a release needs {required} at the top of {}", src.display())));
         }
@@ -227,7 +243,7 @@ pub fn pack(src: &Path, version: &str, commit: Option<&str>, key: &SigningKey, o
         files.push(FileEntry { path: n.clone(), size, sha256 });
     }
     let m = Manifest {
-        format: FORMAT.into(),
+        format: format.into(),
         format_version: FORMAT_VERSION,
         version: version.into(),
         commit: commit.map(str::to_string),
@@ -244,6 +260,11 @@ pub fn pack(src: &Path, version: &str, commit: Option<&str>, key: &SigningKey, o
 /// Check a package: the manifest's signature by one of `trusted`, then every file's size and
 /// hash, and no file that the manifest does not list.
 pub fn verify(pkg: &Path, trusted: &[PublicKey]) -> Result<Manifest, ReleaseError> {
+    verify_as(FORMAT, pkg, trusted)
+}
+
+/// [`verify`] for a package of the given format.
+pub fn verify_as(format: &str, pkg: &Path, trusted: &[PublicKey]) -> Result<Manifest, ReleaseError> {
     let text = std::fs::read(pkg.join(MANIFEST)).map_err(|e| io(pkg.join(MANIFEST).display(), e))?;
     let sig_text = std::fs::read_to_string(pkg.join(SIGNATURE)).map_err(|e| io(pkg.join(SIGNATURE).display(), e))?;
     let sig = hex::decode(sig_text.trim()).map_err(|_| ReleaseError::BadSignature)?;
@@ -252,7 +273,7 @@ pub fn verify(pkg: &Path, trusted: &[PublicKey]) -> Result<Manifest, ReleaseErro
     }
     // Only now is the manifest's content trusted enough to read.
     let m: Manifest = serde_json::from_slice(&text).map_err(|e| ReleaseError::Invalid(format!("manifest: {e}")))?;
-    if m.format != FORMAT || m.format_version != FORMAT_VERSION {
+    if m.format != format || m.format_version != FORMAT_VERSION {
         return Err(ReleaseError::Invalid(format!("unsupported package format {} {}", m.format, m.format_version)));
     }
     if parse_version(&m.version).is_none() {
@@ -309,6 +330,29 @@ pub(crate) mod tests {
         let out = tmp("out").join(format!("skywin-gcs-{version}"));
         pack(&src, version, Some("abc123"), key, &out, 1_700_000_000_000).unwrap();
         out
+    }
+
+    #[test]
+    fn a_package_never_verifies_or_installs_as_another_format() {
+        let (key, _) = SigningKey::generate().unwrap();
+        let trusted = [key.public()];
+        let software = release("1.0.0", &key);
+        assert!(matches!(verify_as("skywin-map", &software, &trusted), Err(ReleaseError::Invalid(_))));
+
+        let src = tmp("map-src");
+        std::fs::write(src.join("map.json"), "{}").unwrap();
+        let map = tmp("map-out").join("area-1.0.0");
+        // The map format's own required files, not the release's.
+        pack_as("skywin-map", &["map.json"], &src, "1.0.0", None, &key, &map, 1).unwrap();
+        assert!(matches!(verify(&map, &trusted), Err(ReleaseError::Invalid(_))), "a map is not a software release");
+        assert_eq!(verify_as("skywin-map", &map, &trusted).unwrap().format, "skywin-map");
+
+        let root = tmp("root");
+        assert!(install::Installer::new(&root, None).install(&map, &trusted, "admin", false, 1).is_err());
+        let maps = install::Installer::new(&root, None).for_format("skywin-map");
+        maps.install(&map, &trusted, "admin", false, 1).unwrap();
+        assert_eq!(maps.current(&trusted).unwrap().0.version, "1.0.0");
+        assert!(install::Installer::new(&root, None).current(&trusted).is_err());
     }
 
     #[test]

@@ -66,6 +66,13 @@ pub struct Config {
     /// installed only if its package is signed by one of them.
     #[serde(default = "default_release_keys")]
     pub release_keys_dir: PathBuf,
+    /// Offline map areas installed with `skywin-core maps install` (NF-05). Default:
+    /// `<data_dir>/maps`.
+    #[serde(default)]
+    pub maps_dir: Option<PathBuf>,
+    /// Public keys trusted for map packages. Default: `release_keys_dir`.
+    #[serde(default)]
+    pub map_keys_dir: Option<PathBuf>,
     /// MAVLink 2 message signing with per-aircraft keys (SE-03). Without it frames go unsigned.
     #[serde(default)]
     pub signing: Option<SigningConfig>,
@@ -188,6 +195,14 @@ impl Config {
 
     pub fn audit_path(&self) -> PathBuf {
         self.data_dir.join("audit.jsonl")
+    }
+
+    pub fn maps_dir(&self) -> PathBuf {
+        self.maps_dir.clone().unwrap_or_else(|| self.data_dir.join("maps"))
+    }
+
+    pub fn map_keys_dir(&self) -> &std::path::Path {
+        self.map_keys_dir.as_deref().unwrap_or(&self.release_keys_dir)
     }
 }
 

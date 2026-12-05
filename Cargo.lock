@@ -2753,6 +2753,7 @@ dependencies = [
  "skywin-commands",
  "skywin-linkfault",
  "skywin-links",
+ "skywin-maps",
  "skywin-missions",
  "skywin-procedures",
  "skywin-proto",
@@ -2793,6 +2794,17 @@ dependencies = [
  "skywin-signing",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "skywin-maps"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "skywin-release",
 ]
 
 [[package]]

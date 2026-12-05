@@ -26,6 +26,12 @@ Phase 6: hardening.
   run sheets (`docs/operator-trial.md`, `scripts\demo.ps1 -Trial` for the supervisor's fault
   console), the Amharic review sheet (`npm --prefix clients run am-review`) and the sign-off
   form (`docs/sign-off.md`).
+- Offline map packages per operating area (NF-05): `skywin-maps` builds signed PMTiles
+  packages with elevation; `skywin-core maps install|list|rollback` installs them with the core
+  stopped, audited, with rollback. The core serves their tiles to the stations (Offline map
+  button), and mission checks use them: Offline map (the route is inside an installed map) and
+  Terrain clearance (the lowest height above the ground along the route). Validation checks are
+  now translated. Real packages for Skywin's areas still need source imagery.
 - Phase 5 follow-ups: gimbal yaw frame from the gimbal's flags; roll about the boresight in
   geolocation; several aircraft with payloads at one station.
 

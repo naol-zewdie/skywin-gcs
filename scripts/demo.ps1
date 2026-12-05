@@ -14,15 +14,21 @@
 # -Trial opens the simulator in its own console for the trial supervisor
 # (docs/operator-trial.md), who types faults there: gps off|on, ekf off|on, battery <pct>|auto,
 # link 0|1 down|up (0 is the radio, 1 the backup), mute on|off (commands go unanswered), status.
+#
+# -Maps installs a synthetic offline map of the simulator's area (NF-05): made-up imagery and a
+# hill north-east of home, signed with a demo key that only this demo trusts, for maps only.
+# Planning over the hill at a low altitude then fails terrain clearance. Never for flying.
 
-param([switch]$Video, [switch]$Ops, [switch]$Trial)
+param([switch]$Video, [switch]$Ops, [switch]$Trial, [switch]$Maps)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 . "$PSScriptRoot\env.ps1"
 
-cargo build -p skywin-core -p skywin-px4sim
+$crates = @("-p", "skywin-core", "-p", "skywin-px4sim")
+if ($Maps) { $crates += @("-p", "skywin-maps", "-p", "skywin-release") }
+cargo build @crates
 if ($LASTEXITCODE -ne 0) { exit 1 }
 if (-not (Test-Path "clients\pilot\dist\index.html")) {
   npm --prefix clients install --no-audit --no-fund
@@ -75,6 +81,26 @@ ops_server:
   key_file: $($key -replace '\\', '/')
 "@
 }
+$mapDir = "target\demo-map"
+if ($Maps) {
+  # Made once: a demo key, synthetic tiles and elevation, and the signed package.
+  if (-not (Test-Path "$mapDir\demo-1.0.0\manifest.json")) {
+    Remove-Item -Recurse -Force $mapDir -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force "$mapDir\keys" | Out-Null
+    & ".\target\debug\skywin-release.exe" keygen --private "$mapDir\demo-map.key" --public "$mapDir\keys\demo-map.pub"
+    if ($LASTEXITCODE -ne 0) { throw "could not make the demo map key" }
+    & ".\target\debug\skywin-maps.exe" demo --out "$mapDir\src"
+    if ($LASTEXITCODE -ne 0) { throw "could not make the demo map data" }
+    & ".\target\debug\skywin-maps.exe" build --tiles "$mapDir\src\tiles" --elevation "$mapDir\src\elevation" --area demo `
+      --name "Simulation demo area" --version 1.0.0 --attribution "Synthetic imagery, simulation only" `
+      --key "$mapDir\demo-map.key" --out "$mapDir\demo-1.0.0"
+    if ($LASTEXITCODE -ne 0) { throw "could not build the demo map" }
+  }
+  $extra += @"
+
+map_keys_dir: $($mapDir -replace '\\', '/')/keys
+"@
+}
 if ($extra) {
   # The station config plus the blocks above, without a byte order mark (Windows PowerShell's
   # utf8 adds one).
@@ -83,6 +109,13 @@ if ($extra) {
   $coreArgs = @("--config", $cfg, "serve")
 }
 
+if ($Maps) {
+  $installed = & ".\target\debug\skywin-core.exe" @($coreArgs[0..1]) maps list
+  if (-not ($installed -match "^demo: current 1\.0\.0")) {
+    & ".\target\debug\skywin-core.exe" @($coreArgs[0..1]) maps install "$mapDir\demo-1.0.0" --by demo
+    if ($LASTEXITCODE -ne 0) { throw "could not install the demo map" }
+  }
+}
 $simWindow = if ($Trial) { "Normal" } else { "Hidden" }
 $sim = Start-Process -FilePath ".\target\debug\px4sim.exe" -ArgumentList $simArgs -PassThru -WindowStyle $simWindow
 if ($Trial) { Write-Host "Trial: type faults in the px4sim window (gps off, battery 20, link 0 down, mute on, status)." }

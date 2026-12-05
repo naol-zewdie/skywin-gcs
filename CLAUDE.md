@@ -52,6 +52,12 @@
   on the station, and keep the data files in English (a translation is not a version bump).
 - Status never relies on colour alone: pair it with a shape and text.
 
+## Offline maps
+- Map packages are signed release packages with format `skywin-map` (`skywin_release::pack_as`,
+  `verify_as`). They are installed only with the core stopped, as updates are. Never load an
+  unverified map.
+- Synthetic map data (`skywin_maps::synth`) is for tests and the demo only.
+
 ## Tests that need PostgreSQL
 - `server::testing::TempPg` starts a throwaway cluster from `tools/pgsql/bin` (portable
   EnterpriseDB build, git-ignored) or `SKYWIN_PG_BIN`. Without one, those tests print `SKIPPED`.

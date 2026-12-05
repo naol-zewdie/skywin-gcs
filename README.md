@@ -105,6 +105,16 @@ point on the ground, with its accuracy, and press Mark to keep it as a point of 
 the checklist to record; press **B** to bookmark a moment. Closing the record writes the export
 package next to the video in `data/records/`.
 
+To try an offline map, start the demo with `-Maps`. It builds a synthetic map of the
+simulator's area (made-up imagery and a hill about 1.2 km north-east of home, signed with a
+demo-only key) and installs it. On **Plan**, a corridor from home over the hill at 40 m fails
+Terrain clearance, and the same corridor going north instead passes. Never use the demo map for
+flying.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\demo.ps1 -Maps
+```
+
 ## Stations on other machines (TLS)
 
 The core listens on 127.0.0.1 only, unless the station config has a TLS certificate (SE-04):
@@ -207,6 +217,9 @@ skywin-core update rollback --by admin-name
 Versions sit side by side under the install root (`versions\X.Y.Z`); the previous one is kept
 for rollback. Run the station from `versions\<current>\files\bin\skywin-core.exe`, which
 serves the station pages installed next to it.
+
+Offline maps are packaged and installed the same way, per area: `skywin-maps build` signs a
+package, and `skywin-core maps install|list|rollback` installs it (see the runbook).
 
 ## Develop
 

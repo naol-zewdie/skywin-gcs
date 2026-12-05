@@ -442,6 +442,7 @@ export function App() {
             <MapView
               a={a}
               theme={theme}
+              maps={core.maps}
               route={tab === "plan" && planResult ? planResult.plan.items : (a?.mission?.items ?? null)}
               pois={pois}
               target={showVideo ? (target?.point ?? null) : null}

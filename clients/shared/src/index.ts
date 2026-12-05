@@ -11,6 +11,7 @@ export { ConfirmDialog, type PendingConfirm } from "./components/ConfirmDialog";
 
 export type { AircraftState } from "./schema/AircraftState";
 export type { Alert } from "./schema/Alert";
+export type { MapArea } from "./schema/MapArea";
 export type { CommandOutcome } from "./schema/CommandOutcome";
 export type { ConfirmRequest } from "./schema/ConfirmRequest";
 export type { Bookmark } from "./schema/Bookmark";

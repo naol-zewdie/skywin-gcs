@@ -10,6 +10,7 @@ import type { Snapshot } from "./schema/Snapshot";
 import type { Alert } from "./schema/Alert";
 import type { LogEntry } from "./schema/LogEntry";
 import type { Text } from "./schema/Text";
+import type { MapArea } from "./schema/MapArea";
 import { t } from "./i18n";
 
 export type ConnState = "connecting" | "open" | "closed";
@@ -22,7 +23,7 @@ export interface CoreEvents {
   snapshot: Snapshot;
   alerts: { alerts: Alert[]; log: LogEntry[] };
   notice: { level: number; text: string; text_tr: Text | null };
-  hello: { core_version: string; station_name: string; schema_version: number };
+  hello: { core_version: string; station_name: string; schema_version: number; maps?: MapArea[] };
   session: SessionInfo | null;
 }
 

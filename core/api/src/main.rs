@@ -39,6 +39,12 @@ enum Cmd {
         #[arg(long, global = true)]
         root: Option<PathBuf>,
     },
+    /// Install, roll back or list offline map areas (NF-05). Run by an admin with the core
+    /// stopped; packages are checked against the trusted keys.
+    Maps {
+        #[command(subcommand)]
+        cmd: MapsCmd,
+    },
     /// TLS certificate tools (SE-04).
     Tls {
         #[command(subcommand)]
@@ -99,6 +105,28 @@ enum UpdateCmd {
     },
     /// Show the current and previous versions and the install history.
     Status,
+}
+
+#[derive(Subcommand)]
+enum MapsCmd {
+    /// Verify a map package and install it; the area's current version is kept for rollback.
+    Install {
+        package: PathBuf,
+        /// Who installs it, for the audit log.
+        #[arg(long)]
+        by: String,
+        /// Allow a version older than the installed one.
+        #[arg(long)]
+        allow_older: bool,
+    },
+    /// Make an area's previous version current again.
+    Rollback {
+        area: String,
+        #[arg(long)]
+        by: String,
+    },
+    /// Show the installed areas and their versions.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -234,6 +262,33 @@ async fn main() -> anyhow::Result<()> {
                     println!("previous: {}", st.previous.as_deref().unwrap_or("—"));
                     for e in &st.history {
                         println!("{} {} {}{} by {}", e.utc_ms, e.event, e.version, e.from.as_ref().map(|f| format!(" (from {f})")).unwrap_or_default(), e.by);
+                    }
+                }
+            }
+        }
+        Cmd::Maps { cmd } => {
+            let cfg = Config::load(&cli.config)?;
+            match cmd {
+                MapsCmd::Install { package, by, allow_older } => {
+                    let (info, m) = skywin_core::maps::install(&cfg, &package, &by, allow_older)?;
+                    println!(
+                        "installed map {} {} ({}), elevation {}; restart the core to use it",
+                        info.area,
+                        m.version,
+                        info.name,
+                        if info.elevation.is_empty() { "none" } else { "included" }
+                    );
+                }
+                MapsCmd::Rollback { area, by } => {
+                    println!("map {area} rolled back to {}; restart the core to use it", skywin_core::maps::rollback(&cfg, &area, &by)?);
+                }
+                MapsCmd::List => {
+                    let areas = skywin_core::maps::status(&cfg)?;
+                    if areas.is_empty() {
+                        println!("no offline maps installed in {}", cfg.maps_dir().display());
+                    }
+                    for (area, st) in areas {
+                        println!("{area}: current {}, previous {}", st.current.as_deref().unwrap_or("—"), st.previous.as_deref().unwrap_or("—"));
                     }
                 }
             }

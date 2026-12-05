@@ -435,7 +435,14 @@ pub enum Reply {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export)]
 pub enum ServerMsg {
-    Hello { schema_version: u32, core_version: String, station_name: String },
+    Hello {
+        schema_version: u32,
+        core_version: String,
+        station_name: String,
+        /// Offline map areas installed on this station (NF-05).
+        #[serde(default)]
+        maps: Vec<MapArea>,
+    },
     Reply { req_id: u32, reply: Reply },
     Snapshot { snapshot: Snapshot },
     Alerts { alerts: Vec<Alert>, log: Vec<LogEntry> },
@@ -446,6 +453,22 @@ pub enum ServerMsg {
         #[serde(default)]
         text_tr: Option<Text>,
     },
+}
+
+/// An offline map area installed on the station. Its tiles are at `/maps/{area}/{z}/{x}/{y}`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct MapArea {
+    pub area: String,
+    pub name: String,
+    pub version: String,
+    /// West, south, east, north in degrees.
+    pub bounds: [f64; 4],
+    pub min_zoom: u8,
+    pub max_zoom: u8,
+    pub attribution: String,
+    /// The package has elevation, used for terrain clearance.
+    pub elevation: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -985,6 +1008,11 @@ pub struct ValidationCheck {
     pub name: String,
     pub status: CheckStatus,
     pub detail: String,
+    /// `name` and `detail` as translatable text (NF-07).
+    #[serde(default)]
+    pub name_tr: Text,
+    #[serde(default)]
+    pub detail_tr: Text,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
