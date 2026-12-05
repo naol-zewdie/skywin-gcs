@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { CoreClient, defaultCoreUrl, type Alert, type ConnState, type LogEntry, type SessionInfo, type Snapshot } from "@skywin/shared";
+import { CoreClient, defaultCoreUrl, type Alert, type ConnState, type LogEntry, type SessionInfo, type Snapshot, type Text } from "@skywin/shared";
 
 export interface Notice {
   id: number;
   level: number;
   text: string;
+  /** The same text, translatable (NF-07). */
+  text_tr: Text | null;
 }
 
 export interface CoreState {

@@ -87,17 +87,15 @@ pub fn payload_to_mavlink(target: u8, cmd: &PayloadCommand) -> COMMAND_LONG_DATA
 }
 
 /// State rules the core applies before anything is sent.
-pub fn validate(cmd: &FlightCommand, v: &Vehicle) -> Result<(), String> {
+pub fn validate(cmd: &FlightCommand, v: &Vehicle) -> Result<(), Text> {
     match cmd {
-        FlightCommand::Disarm if v.airborne() => {
-            Err("the aircraft may be airborne: land first, or use Force disarm (tier 3)".into())
-        }
-        FlightCommand::Takeoff { altitude_m } if !(TAKEOFF_MIN_M..=TAKEOFF_MAX_M).contains(altitude_m) || altitude_m.is_nan() => {
-            Err(format!("take-off altitude must be {TAKEOFF_MIN_M}–{TAKEOFF_MAX_M} m above home"))
-        }
-        FlightCommand::Takeoff { .. } if v.armed != Some(true) => Err("arm the aircraft before take-off".into()),
-        FlightCommand::Arm if v.armed == Some(true) => Err("already armed".into()),
-        FlightCommand::SetMode { mode } if px4::encode(*mode).is_none() => Err(format!("mode {mode:?} cannot be commanded")),
+        FlightCommand::Disarm if v.airborne() => Err(Text::new("the aircraft may be airborne: land first, or use Force disarm (tier 3)")),
+        FlightCommand::Takeoff { altitude_m } if !(TAKEOFF_MIN_M..=TAKEOFF_MAX_M).contains(altitude_m) || altitude_m.is_nan() => Err(
+            Text::new("take-off altitude must be {min}–{max} above home").var("min", TAKEOFF_MIN_M.to_string()).var("max", format!("{TAKEOFF_MAX_M} m")),
+        ),
+        FlightCommand::Takeoff { .. } if v.armed != Some(true) => Err(Text::new("arm the aircraft before take-off")),
+        FlightCommand::Arm if v.armed == Some(true) => Err(Text::new("already armed")),
+        FlightCommand::SetMode { mode } if px4::encode(*mode).is_none() => Err(Text::new("mode {mode} cannot be commanded").var("mode", format!("{mode:?}"))),
         _ => Ok(()),
     }
 }
@@ -189,7 +187,7 @@ mod tests {
         assert!(validate(&FlightCommand::Takeoff { altitude_m: 20.0 }, &v).is_err(), "not armed");
         v.armed = Some(true);
         v.landed = Some(skywin_proto::api::LandedState::InAir);
-        assert!(validate(&FlightCommand::Disarm, &v).unwrap_err().contains("Force disarm"));
+        assert!(validate(&FlightCommand::Disarm, &v).unwrap_err().render().contains("Force disarm"));
         assert!(validate(&FlightCommand::ForceDisarm, &v).is_ok());
         assert!(validate(&FlightCommand::Takeoff { altitude_m: 900.0 }, &v).is_err());
         assert!(validate(&FlightCommand::SetMode { mode: FlightMode::Unknown }, &v).is_err());

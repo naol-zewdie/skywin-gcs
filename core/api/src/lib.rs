@@ -239,7 +239,7 @@ impl App {
 }
 
 impl CommandHooks for App {
-    fn gate(&self, aircraft: u8, command: &FlightCommand) -> Result<(), String> {
+    fn gate(&self, aircraft: u8, command: &FlightCommand) -> Result<(), skywin_proto::api::Text> {
         let runs = self.runs.lock().unwrap();
         let Some(run) = runs.get(&aircraft).filter(|r| !r.closed) else { return Ok(()) };
         let Some(a) = self.aircraft_state(aircraft) else { return Ok(()) };
@@ -580,10 +580,10 @@ fn state_tick(app: &App) {
         let _ = app.notices.send(Notice {
             target: skywin_commands::NoticeTarget::Role(skywin_proto::api::Role::Commander),
             level: 1,
-            text: format!(
-                "Command authority for {name} lapsed: {} at {} did not reconnect. PX4 keeps flying its mode.",
-                lapsed.holder.username, lapsed.holder.station
-            ),
+            text: skywin_proto::api::Text::new("Command authority for {name} lapsed: {user} at {station} did not reconnect. PX4 keeps flying its mode.")
+                .var("name", name.as_str())
+                .var("user", lapsed.holder.username.as_str())
+                .var("station", lapsed.holder.station.as_str()),
         });
     }
 

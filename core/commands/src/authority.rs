@@ -9,7 +9,7 @@
 //! A pending request or offer expires after [`TRANSFER_TTL`]. Authority survives a client
 //! crash for a grace period, then lapses.
 
-use skywin_proto::api::{AuthorityHolder, AuthorityTransfer, TransferKind};
+use skywin_proto::api::{AuthorityHolder, AuthorityTransfer, TransferKind, Text};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -47,17 +47,28 @@ pub struct Transfer {
     pub created: Instant,
 }
 
+impl AuthorityError {
+    /// The error for operators, translatable (NF-07). `camera` words it for camera authority.
+    pub fn text(&self, camera: bool) -> Text {
+        match (self, camera) {
+            (Self::HeldBy { station, username }, false) => Text::new("command authority is held by {user} at {station}").var("user", username.as_str()).var("station", station.as_str()),
+            (Self::HeldBy { station, username }, true) => Text::new("camera authority is held by {user} at {station}").var("user", username.as_str()).var("station", station.as_str()),
+            (Self::NotHolder, false) => Text::new("this station does not hold command authority"),
+            (Self::NotHolder, true) => Text::new("this station does not hold camera authority"),
+            (Self::Airborne, _) => Text::new("authority cannot be released while the aircraft is armed or airborne"),
+            (Self::NobodyHolds, false) => Text::new("nobody holds command authority; take it instead"),
+            (Self::NobodyHolds, true) => Text::new("nobody holds camera authority; take it instead"),
+            (Self::NoTransfer, _) => Text::new("there is no pending request or offer"),
+            (Self::NotYours, _) => Text::new("this request or offer is not for this station"),
+            (Self::SameStation, false) => Text::new("this station already holds command authority"),
+            (Self::SameStation, true) => Text::new("this station already holds camera authority"),
+        }
+    }
+}
+
 impl std::fmt::Display for AuthorityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::HeldBy { station, username } => write!(f, "command authority is held by {username} at {station}"),
-            Self::NotHolder => write!(f, "this station does not hold command authority"),
-            Self::Airborne => write!(f, "authority cannot be released while the aircraft is armed or airborne"),
-            Self::NobodyHolds => write!(f, "nobody holds command authority; take it instead"),
-            Self::NoTransfer => write!(f, "there is no pending request or offer"),
-            Self::NotYours => write!(f, "this request or offer is not for this station"),
-            Self::SameStation => write!(f, "this station already holds command authority"),
-        }
+        f.write_str(&self.text(false).render())
     }
 }
 
@@ -271,6 +282,19 @@ impl Authority {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn errors_are_translatable_and_worded_for_camera_authority() {
+        let held = AuthorityError::HeldBy { station: "pilot-2".into(), username: "abebe".into() };
+        // The English shown before stays the same.
+        assert_eq!(held.to_string(), "command authority is held by abebe at pilot-2");
+        assert_eq!(held.text(false).tpl, "command authority is held by {user} at {station}");
+        assert_eq!(held.text(true).render(), "camera authority is held by abebe at pilot-2");
+        for e in [AuthorityError::NotHolder, AuthorityError::NobodyHolds, AuthorityError::SameStation] {
+            assert!(e.text(true).render().contains("camera authority"), "{e}");
+            assert!(e.text(false).render().contains("command authority"), "{e}");
+        }
+    }
 
     #[test]
     fn claim_release_and_take_over() {

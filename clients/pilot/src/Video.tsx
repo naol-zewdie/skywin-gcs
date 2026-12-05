@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AircraftState, CoreClient, GeoPoint } from "@skywin/shared";
-import { t, Icon, age, stationTime } from "@skywin/shared";
+import { t, tr, Icon, age, stationTime } from "@skywin/shared";
 
 type Conn = "connecting" | "live" | "failed";
 
@@ -79,7 +79,7 @@ function useLiveVideo(client: CoreClient, aircraft: number, enabled: boolean) {
       if (closed) return;
       const r = await client.request({ type: "video_offer", aircraft, sdp: pc.localDescription!.sdp });
       if (closed) return;
-      if (r.status !== "video_answer") return fail(r.status === "error" ? r.message : t("Unexpected reply to the video offer"));
+      if (r.status !== "video_answer") return fail(r.status === "error" ? tr(r.message_tr, r.message) : t("Unexpected reply to the video offer"));
       await pc.setRemoteDescription({ type: "answer", sdp: r.sdp });
     })().catch((e) => fail(String(e)));
     return () => {
@@ -167,7 +167,7 @@ export function VideoPanel({
       onTarget({ point: r.point, source: r.source, ...at });
     } else {
       onTarget(null);
-      setProblem(r.status === "error" ? r.message : t("No answer"));
+      setProblem(r.status === "error" ? tr(r.message_tr, r.message) : t("No answer"));
     }
   };
 

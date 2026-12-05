@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { t, AircraftMark, unlockAudio, type ConnState, type CoreClient } from "@skywin/shared";
+import { t, tr, AircraftMark, unlockAudio, type ConnState, type CoreClient } from "@skywin/shared";
 import { PROFILES, type Profile } from "./profile";
 import { LanguageSelect } from "./LanguageSelect";
 
@@ -48,7 +48,7 @@ export function Login({
         /* storage unavailable: the station name is just not remembered */
       }
     } else if (r.status === "error") {
-      setError(r.code === "bad_credentials" ? t("That username and password don't match. Check them and try again.") : r.message);
+      setError(r.code === "bad_credentials" ? t("That username and password don't match. Check them and try again.") : tr(r.message_tr, r.message));
     }
   };
 

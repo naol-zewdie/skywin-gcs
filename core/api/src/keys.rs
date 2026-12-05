@@ -9,10 +9,11 @@ use serde_json::json;
 use skywin_auth::Session;
 use skywin_commands::policy::{allowed, Action};
 use skywin_proto::api::{ClientMsg, Reply, SigningKeyInfo, SigningKeyMeta, SigningKeyRetired};
+use skywin_proto::api::Text;
 use skywin_recorder::Actor;
 
-fn error(code: &str, message: impl Into<String>) -> Reply {
-    Reply::Error { code: code.into(), message: message.into() }
+fn error(code: &str, message: impl Into<skywin_proto::api::Text>) -> Reply {
+    Reply::error(code, message)
 }
 
 fn meta(m: &skywin_signing::KeyMeta) -> SigningKeyMeta {
@@ -49,10 +50,10 @@ pub fn list(app: &App) -> Reply {
 
 pub fn handle(app: &App, s: &Session, msg: ClientMsg) -> Reply {
     if !allowed(&s.roles, Action::ManageKeys) {
-        return error("not_permitted", "only an admin manages signing keys");
+        return error("not_permitted", Text::new("only an admin manages signing keys"));
     }
     let Some(signer) = app.links.signer() else {
-        return error("no_signing", "this station does not sign (no signing section in its config)");
+        return error("no_signing", Text::new("this station does not sign (no signing section in its config)"));
     };
     let actor = Actor { username: s.username.clone(), roles: s.roles_label(), station: s.station.clone() };
     let by = format!("{} at {}", s.username, s.station);
@@ -69,7 +70,7 @@ pub fn handle(app: &App, s: &Session, msg: ClientMsg) -> Reply {
         ClientMsg::RotateKey { aircraft, reason, .. } => {
             let reason = reason.trim().to_string();
             if reason.chars().count() < 3 {
-                return error("reason_required", "say why the key is rotated (for example: laptop SW-L2 lost)");
+                return error("reason_required", Text::new("say why the key is rotated (for example: laptop SW-L2 lost)"));
             }
             let targets: Vec<u8> = match aircraft {
                 Some(a) => vec![a],
@@ -77,7 +78,7 @@ pub fn handle(app: &App, s: &Session, msg: ClientMsg) -> Reply {
                 None => signer.with_store(|k| k.summary()).into_iter().filter(|k| k.active.is_some()).map(|k| k.aircraft).collect(),
             };
             if targets.is_empty() {
-                return error("signing", "no aircraft has an active key to rotate");
+                return error("signing", Text::new("no aircraft has an active key to rotate"));
             }
             for a in targets {
                 match signer.with_store(|k| k.rotate(a, &by, &reason, now)) {
@@ -87,6 +88,6 @@ pub fn handle(app: &App, s: &Session, msg: ClientMsg) -> Reply {
             }
             list(app)
         }
-        _ => error("bad_request", "not a signing key request"),
+        _ => error("bad_request", Text::new("not a signing key request")),
     }
 }

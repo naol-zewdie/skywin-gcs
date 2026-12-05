@@ -11,6 +11,8 @@ import { t, tk,
   utcClock,
   toneFor,
   useUnitSystem,
+  tr,
+  annotateSI,
   type AuthorityAction,
   type FlightCommand,
   type PayloadCommand,
@@ -205,11 +207,11 @@ export function App() {
   }, [aircraftList, selected]);
 
   const finish = useCallback((title: string, r: Reply) => {
-    if (r.status === "command_result") setLast({ title, ok: outcomeOk(r.outcome), text: `${outcomeText(r.outcome)}: ${r.detail}`, at: Date.now() });
-    else if (r.status === "ok") setLast({ title, ok: true, text: r.detail ?? t("done"), at: Date.now() });
+    if (r.status === "command_result") setLast({ title, ok: outcomeOk(r.outcome), text: `${outcomeText(r.outcome)}: ${annotateSI(tr(r.detail_tr, r.detail))}`, at: Date.now() });
+    else if (r.status === "ok") setLast({ title, ok: true, text: r.detail ? annotateSI(tr(r.detail_tr, r.detail)) : t("done"), at: Date.now() });
     else if (r.status === "bookmarked")
       setLast({ title, ok: true, text: t("Bookmark {id} at {time}", { id: r.bookmark.id, time: utcClock(r.bookmark.t_utc_ms) }) + (r.bookmark.note ? `: ${r.bookmark.note}` : ""), at: Date.now() });
-    else if (r.status === "error") setLast({ title, ok: false, text: r.message, at: Date.now() });
+    else if (r.status === "error") setLast({ title, ok: false, text: tr(r.message_tr, r.message), at: Date.now() });
   }, []);
 
   const handleReply = useCallback(
@@ -270,7 +272,7 @@ export function App() {
     const r = await client.request({ type: "confirm", token: pending.confirm.token, reason });
     setBusy(false);
     if (r.status === "error" && r.code === "reason_required") {
-      setConfirmError(r.message);
+      setConfirmError(tr(r.message_tr, r.message));
       return;
     }
     pending.onResult(r);
@@ -322,12 +324,12 @@ export function App() {
     if (r.status === "mission_planned") {
       setPlanResult({ plan: r.plan, validation: r.validation });
       setDraft({ ...draft, drawing: false });
-    } else if (r.status === "error") setPlanError(r.message);
+    } else if (r.status === "error") setPlanError(tr(r.message_tr, r.message));
   };
 
   const applyFleet = (r: Reply) => {
     if (r.status === "fleet") setFleet({ aircraft: r.aircraft, batteries: r.batteries, flightlens: r.flightlens });
-    else if (r.status === "error") setLast({ title: t("Fleet"), ok: false, text: r.message, at: Date.now() });
+    else if (r.status === "error") setLast({ title: t("Fleet"), ok: false, text: tr(r.message_tr, r.message), at: Date.now() });
   };
   const loadFleet = async () => applyFleet(await client.request({ type: "get_fleet" }));
 
@@ -428,7 +430,7 @@ export function App() {
       {core.notices.map((n) => (
         <div key={n.id} className="notice" role="status">
           <Icon name="bell" size={18} />
-          <p>{n.text}</p>
+          <p>{tr(n.text_tr, n.text)}</p>
           <button className="btn small" onClick={() => core.dismissNotice(n.id)}>
             {t("Dismiss")}
           </button>

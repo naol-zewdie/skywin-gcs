@@ -79,6 +79,12 @@ impl From<String> for Text {
     }
 }
 
+impl From<&String> for Text {
+    fn from(s: &String) -> Self {
+        Text::lit(s.as_str())
+    }
+}
+
 impl From<&str> for Text {
     fn from(s: &str) -> Self {
         Text::lit(s)

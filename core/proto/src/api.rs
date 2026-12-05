@@ -271,6 +271,29 @@ pub struct SigningKeyInfo {
     pub history: Vec<SigningKeyRetired>,
 }
 
+impl Reply {
+    /// Done, with an optional translatable detail.
+    pub fn ok(detail: Option<Text>) -> Self {
+        Reply::Ok { detail: detail.as_ref().map(Text::render), detail_tr: detail }
+    }
+
+    pub fn error(code: &str, message: impl Into<Text>) -> Self {
+        let m: Text = message.into();
+        Reply::Error { code: code.into(), message: m.render(), message_tr: Some(m) }
+    }
+
+    pub fn result(outcome: CommandOutcome, detail: impl Into<Text>) -> Self {
+        let d: Text = detail.into();
+        Reply::CommandResult { outcome, detail: d.render(), detail_tr: Some(d) }
+    }
+}
+
+impl ServerMsg {
+    pub fn notice(level: u8, text: Text) -> Self {
+        ServerMsg::Notice { level, text: text.render(), text_tr: Some(text) }
+    }
+}
+
 impl ClientMsg {
     pub fn req_id(&self) -> u32 {
         match self {
@@ -374,11 +397,26 @@ pub struct ConfirmRequest {
 #[serde(tag = "status", rename_all = "snake_case")]
 #[ts(export)]
 pub enum Reply {
-    Ok { detail: Option<String> },
+    /// `*_tr` fields carry the same text as a translatable [`Text`] (NF-07).
+    Ok {
+        detail: Option<String>,
+        #[serde(default)]
+        detail_tr: Option<Text>,
+    },
     LoggedIn { session: SessionInfo },
     ConfirmRequired { confirm: Box<ConfirmRequest> },
-    CommandResult { outcome: CommandOutcome, detail: String },
-    Error { code: String, message: String },
+    CommandResult {
+        outcome: CommandOutcome,
+        detail: String,
+        #[serde(default)]
+        detail_tr: Option<Text>,
+    },
+    Error {
+        code: String,
+        message: String,
+        #[serde(default)]
+        message_tr: Option<Text>,
+    },
     Templates { templates: Vec<TemplateInfo>, procedures: Vec<ProcedureInfo> },
     MissionPlanned { plan: Box<MissionPlan>, validation: ValidationReport },
     Records { records: Vec<RecordListItem> },
@@ -402,7 +440,12 @@ pub enum ServerMsg {
     Snapshot { snapshot: Snapshot },
     Alerts { alerts: Vec<Alert>, log: Vec<LogEntry> },
     /// Something happened that this session must know now (e.g. authority taken over).
-    Notice { level: u8, text: String },
+    Notice {
+        level: u8,
+        text: String,
+        #[serde(default)]
+        text_tr: Option<Text>,
+    },
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1299,7 +1342,7 @@ mod tests {
     fn reply_serialises_with_status_tag() {
         let s = serde_json::to_string(&ServerMsg::Reply {
             req_id: 9,
-            reply: Reply::CommandResult { outcome: CommandOutcome::NoAuthority, detail: "x".into() },
+            reply: Reply::result(CommandOutcome::NoAuthority, "x"),
         })
         .unwrap();
         assert!(s.contains(r#""type":"reply""#) && s.contains(r#""status":"command_result""#));

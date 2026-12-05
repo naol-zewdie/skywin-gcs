@@ -14,7 +14,7 @@ use serde_json::json;
 use skywin_auth::Session;
 use skywin_commands::policy::{allowed, Action};
 use skywin_commands::{NoticeTarget, Requester};
-use skywin_proto::api::{ClientMsg, Reply, Role, ServerMsg};
+use skywin_proto::api::{ClientMsg, Reply, Role, ServerMsg, Text};
 use skywin_recorder::Actor;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -64,8 +64,8 @@ fn reply(out: &mpsc::UnboundedSender<String>, req_id: u32, reply: Reply) {
     send(out, &ServerMsg::Reply { req_id, reply });
 }
 
-fn error(code: &str, message: &str) -> Reply {
-    Reply::Error { code: code.into(), message: message.into() }
+fn error(code: &str, message: impl Into<Text>) -> Reply {
+    Reply::error(code, message)
 }
 
 async fn connection(socket: WebSocket, app: Arc<App>) {
@@ -123,7 +123,7 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
                             NoticeTarget::Station(st) => *st == s.station,
                         };
                         if !mine { continue }
-                        serde_json::to_string(&ServerMsg::Notice { level: n.level, text: n.text }).expect("serialisable")
+                        serde_json::to_string(&ServerMsg::notice(n.level, n.text)).expect("serialisable")
                     }
                 };
                 if sink.send(Message::Text(text.into())).await.is_err() {
@@ -147,7 +147,7 @@ async fn connection(socket: WebSocket, app: Arc<App>) {
                     .ok()
                     .and_then(|v| v.get("req_id").and_then(|i| i.as_u64()))
                     .unwrap_or(0) as u32;
-                reply(&out, id, error("bad_request", &format!("not a valid request: {e}")));
+                reply(&out, id, error("bad_request", Text::new("not a valid request: {error}").var("error", e.to_string())));
                 continue;
             }
         };
@@ -175,11 +175,11 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
     let id = req.req_id();
     let current = session.lock().unwrap().clone();
     match req {
-        ClientMsg::Ping { .. } => reply(out, id, Reply::Ok { detail: None }),
+        ClientMsg::Ping { .. } => reply(out, id, Reply::ok(None)),
 
         ClientMsg::Login { username, password, station, .. } => {
             if !skywin_auth::valid_station(&station) {
-                return reply(out, id, error("bad_station", "station names are 1-32 letters, digits, '-' or '_'"));
+                return reply(out, id, error("bad_station", Text::new("station names are 1-32 letters, digits, '-' or '_'")));
             }
             let (app, out, session) = (app.clone(), out.clone(), session.clone());
             // Password hashing is slow by design; keep it off the async workers.
@@ -202,7 +202,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
                     }
                     None => {
                         app.audit("login_failed", &attempt, None, json!({}));
-                        reply(&out, id, error("bad_credentials", "wrong username or password"));
+                        reply(&out, id, error("bad_credentials", Text::new("wrong username or password")));
                     }
                 }
             });
@@ -222,11 +222,11 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
                     }
                     let _ = out.send(app.alert_list.borrow().to_string());
                 }
-                None => reply(out, id, error("session_expired", "please log in again")),
+                None => reply(out, id, error("session_expired", Text::new("please log in again"))),
             }
         }
 
-        _ if current.is_none() => reply(out, id, error("not_logged_in", "log in first")),
+        _ if current.is_none() => reply(out, id, error("not_logged_in", Text::new("log in first"))),
 
         ClientMsg::Logout { .. } => {
             let s = current.expect("checked");
@@ -235,7 +235,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             app.authority.lock().unwrap().disconnected(&s.token, Instant::now());
             app.audit("logout", &actor(&s), None, json!({}));
             *session.lock().unwrap() = None;
-            reply(out, id, Reply::Ok { detail: None });
+            reply(out, id, Reply::ok(None));
         }
 
         ClientMsg::Command { aircraft, command, .. } => {
@@ -292,10 +292,10 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
         ClientMsg::Geolocate { aircraft, u, v, .. } => {
             // Read-only: every signed-in role may ask where a point of the video is.
             let Some(video) = app.video_for(aircraft) else {
-                return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
+                return reply(out, id, error("no_video", Text::new("this station receives no video from that aircraft")));
             };
             let Some(a) = app.aircraft_state(aircraft) else {
-                return reply(out, id, error("not_connected", "no state for that aircraft"));
+                return reply(out, id, error("not_connected", Text::new("no state for that aircraft")));
             };
             match video.geolocate(&a, u, v, skywin_proto::time::utc_ms()) {
                 Ok((point, source)) => reply(out, id, Reply::Geolocated { point, source: source.into() }),
@@ -306,7 +306,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
         ClientMsg::VideoOffer { aircraft, sdp, .. } => {
             // Read-only like the snapshot: every signed-in role may watch.
             let Some(video) = app.video_for(aircraft) else {
-                return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
+                return reply(out, id, error("no_video", Text::new("this station receives no video from that aircraft")));
             };
             match video.live.answer(&sdp).await {
                 Ok(sdp) => reply(out, id, Reply::VideoAnswer { sdp }),
@@ -318,13 +318,13 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             let s = current.expect("checked");
             // Bookmarks and points of interest: pilot, payload and commander (section 2).
             if !s.roles.iter().any(|r| matches!(r, Role::Pilot | Role::Payload | Role::Commander)) {
-                return reply(out, id, error("not_permitted", "observers cannot add bookmarks"));
+                return reply(out, id, error("not_permitted", Text::new("observers cannot add bookmarks")));
             }
             let Some(video) = app.video_for(aircraft) else {
-                return reply(out, id, error("no_video", "this station receives no video from that aircraft"));
+                return reply(out, id, error("no_video", Text::new("this station receives no video from that aircraft")));
             };
             let Some(a) = app.aircraft_state(aircraft) else {
-                return reply(out, id, error("not_connected", "no state for that aircraft"));
+                return reply(out, id, error("not_connected", Text::new("no state for that aircraft")));
             };
             let note = note.trim().chars().take(200).collect::<String>();
             let tag = tag.map(|t| t.trim().chars().take(24).collect::<String>()).filter(|t| !t.is_empty());
@@ -346,11 +346,11 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             let s = current.expect("checked");
             // Bookmarks and points of interest: pilot, payload and commander (section 2).
             if !s.roles.iter().any(|r| matches!(r, Role::Pilot | Role::Payload | Role::Commander)) {
-                return reply(out, id, error("not_permitted", "observers cannot mark points of interest"));
+                return reply(out, id, error("not_permitted", Text::new("observers cannot mark points of interest")));
             }
             let name = name.trim().chars().take(60).collect::<String>();
             if name.is_empty() || !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
-                return reply(out, id, error("bad_request", "a point needs a name and a valid position"));
+                return reply(out, id, error("bad_request", Text::new("a point needs a name and a valid position")));
             }
             let poi = {
                 let mut pois = app.pois.lock().unwrap();
@@ -366,13 +366,13 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
                     let _ = app.records.lock().unwrap().event(&run.record_id, poi.t_utc_ms, "poi", &format!("{} marked \"{}\" at {lat:.6}, {lon:.6}", poi.by, poi.name));
                 }
             }
-            reply(out, id, Reply::Ok { detail: Some(format!("point {} marked", poi.id)) });
+            reply(out, id, Reply::ok(Some(Text::new("point {id} marked").var("id", poi.id.to_string()))));
         }
 
         ClientMsg::RemovePoi { id: poi_id, .. } => {
             let s = current.expect("checked");
             if !s.roles.iter().any(|r| matches!(r, Role::Pilot | Role::Payload | Role::Commander)) {
-                return reply(out, id, error("not_permitted", "observers cannot remove points of interest"));
+                return reply(out, id, error("not_permitted", Text::new("observers cannot remove points of interest")));
             }
             let removed = {
                 let mut pois = app.pois.lock().unwrap();
@@ -383,7 +383,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
             if removed {
                 app.audit("poi_removed", &actor(&s), None, json!({ "id": poi_id }));
             }
-            reply(out, id, if removed { Reply::Ok { detail: None } } else { error("unknown_poi", "no such point") });
+            reply(out, id, if removed { Reply::ok(None) } else { error("unknown_poi", Text::new("no such point")) });
         }
 
         ClientMsg::Confirm { token, reason, .. } => {
@@ -432,7 +432,7 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
         ClientMsg::AckAlert { alert_id, .. } => {
             let s = current.expect("checked");
             if !allowed(&s.roles, Action::AckAlert) {
-                return reply(out, id, error("not_permitted", "observers cannot acknowledge alerts"));
+                return reply(out, id, error("not_permitted", Text::new("observers cannot acknowledge alerts")));
             }
             let (ok, alert) = {
                 let mut a = app.alerts.lock().unwrap();
@@ -440,13 +440,13 @@ async fn handle(app: &Arc<App>, session: &Arc<Mutex<Option<Session>>>, out: &mps
                 (ok, a.get(alert_id).cloned())
             };
             if !ok {
-                return reply(out, id, error("unknown_alert", "that alert is no longer active"));
+                return reply(out, id, error("unknown_alert", Text::new("that alert is no longer active")));
             }
             if let Some(al) = alert {
                 app.audit("alert_ack", &actor(&s), al.aircraft, json!({ "alert": al.key, "level": al.level, "title": al.title }));
             }
             app.publish_alerts();
-            reply(out, id, Reply::Ok { detail: None });
+            reply(out, id, Reply::ok(None));
         }
     }
 }

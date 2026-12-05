@@ -9,6 +9,8 @@ import type { SessionInfo } from "./schema/SessionInfo";
 import type { Snapshot } from "./schema/Snapshot";
 import type { Alert } from "./schema/Alert";
 import type { LogEntry } from "./schema/LogEntry";
+import type { Text } from "./schema/Text";
+import { t } from "./i18n";
 
 export type ConnState = "connecting" | "open" | "closed";
 
@@ -19,7 +21,7 @@ export interface CoreEvents {
   state: ConnState;
   snapshot: Snapshot;
   alerts: { alerts: Alert[]; log: LogEntry[] };
-  notice: { level: number; text: string };
+  notice: { level: number; text: string; text_tr: Text | null };
   hello: { core_version: string; station_name: string; schema_version: number };
   session: SessionInfo | null;
 }
@@ -87,7 +89,7 @@ export class CoreClient {
       // Outstanding requests fail; the operator sees the failure and decides again.
       for (const [id, p] of this.pending) {
         clearTimeout(p.timer);
-        p.resolve({ status: "error", code: "disconnected", message: "connection to the core was lost" });
+        p.resolve({ status: "error", code: "disconnected", message: t("connection to the core was lost"), message_tr: null });
         this.pending.delete(id);
       }
       this.setState("closed");
@@ -124,7 +126,7 @@ export class CoreClient {
         this.emit("alerts", { alerts: m.alerts, log: m.log });
         break;
       case "notice":
-        this.emit("notice", { level: m.level, text: m.text });
+        this.emit("notice", { level: m.level, text: m.text, text_tr: m.text_tr });
         break;
     }
   }
@@ -132,13 +134,13 @@ export class CoreClient {
   request(body: Request, timeoutMs = 30_000): Promise<Reply> {
     return new Promise((resolve) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        resolve({ status: "error", code: "disconnected", message: "not connected to the core" });
+        resolve({ status: "error", code: "disconnected", message: t("not connected to the core"), message_tr: null });
         return;
       }
       const req_id = this.nextId++;
       const timer = setTimeout(() => {
         this.pending.delete(req_id);
-        resolve({ status: "error", code: "timeout", message: "no reply from the core" });
+        resolve({ status: "error", code: "timeout", message: t("no reply from the core"), message_tr: null });
       }, timeoutMs);
       this.pending.set(req_id, { resolve, timer });
       this.ws.send(JSON.stringify({ ...body, req_id }));
